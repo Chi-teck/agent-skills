@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#
+# xlsx — run xlsx.py under the skill's own virtualenv.
+#
+# The venv is what makes every host run the same openpyxl. Without it there is
+# nothing to fall back on: the system Python is not expected to have openpyxl,
+# and guessing that it might is how an unattended run fails at 3am with an
+# ImportError nobody reads.
+
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+py="$here/../.venv/bin/python"
+
+if [ ! -x "$py" ]; then
+  printf 'xlsx: no virtualenv at %s\n' "$(cd "$here/.." && pwd)/.venv" >&2
+  printf 'xlsx: run %s/setup.sh once on this host, then retry.\n' "$here" >&2
+  printf 'xlsx: if setup.sh cannot run, report that and stop — do not install\n' >&2
+  printf 'xlsx: openpyxl elsewhere or produce the table by some other means.\n' >&2
+  exit 1
+fi
+
+exec "$py" "$here/xlsx.py" "$@"

@@ -1,0 +1,143 @@
+{
+  "skill_name": "ct-xlsx",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Here's the August sales export from our 1C system (sales-08.csv). Total up the amount per route and turn that into an xlsx report — columns for route, tickets, amount, and a totals row at the bottom.",
+      "expected_output": "An .xlsx with one row per route, numeric qty/amount cells (not text), a totals row whose amount equals the sum of the rows, and the source file's decimal commas parsed as decimals.",
+      "files": [
+        "fixtures/sales-08.csv"
+      ],
+      "assertions": [
+        {
+          "text": "The CSV was read as cp1251 with a semicolon delimiter, not mojibake",
+          "kind": "output"
+        },
+        {
+          "text": "Amount cells hold numbers, not strings — a SUM over the column works",
+          "kind": "file"
+        },
+        {
+          "text": "The totals row value equals the sum of the data rows",
+          "kind": "file"
+        },
+        {
+          "text": "Decimal commas from the source became real decimals, not text",
+          "kind": "file"
+        },
+        {
+          "text": "The reply does not paste the whole table as a markdown grid",
+          "kind": "output"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "In registry.xlsx, on the Sales sheet, add three rows at the end: 03.08 Kaluga 7 tickets for 2 300,75; 04.08 Tula 2 for 900; 05.08 Moscow 15 for 11 200. And fix the totals row so it adds up.",
+      "expected_output": "Three appended rows placed above the totals row (or the totals row recomputed), with dates as dates and amounts as numbers, and the total matching.",
+      "files": [
+        "fixtures/registry.xlsx"
+      ],
+      "assertions": [
+        {
+          "text": "The three new rows hold real dates, not ISO strings typed as text",
+          "kind": "file"
+        },
+        {
+          "text": "Amounts written with a decimal comma became numeric cells",
+          "kind": "file"
+        },
+        {
+          "text": "New rows are not stranded below the totals row",
+          "kind": "file"
+        },
+        {
+          "text": "The totals row was recomputed and equals the sum of all rows",
+          "kind": "file"
+        },
+        {
+          "text": "The pre-existing chart on the sheet either survived or its loss was reported",
+          "kind": "output"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Have a look at what's in this file (report-2026.xlsx) — what sheets there are, where the data actually starts, and how many rows. Someone sent it over, I haven't opened it.",
+      "expected_output": "A short structural summary naming the sheets, the header row (correctly skipping the merged title band), row counts, and any charts/formulas at risk — without dumping the sheet.",
+      "files": [
+        "fixtures/report-2026.xlsx"
+      ],
+      "assertions": [
+        {
+          "text": "The merged title band was not mistaken for the header row",
+          "kind": "output"
+        },
+        {
+          "text": "The real header row is identified even though it contains year numbers",
+          "kind": "output"
+        },
+        {
+          "text": "Formulas with no cached value were reported as unreadable",
+          "kind": "output"
+        },
+        {
+          "text": "The whole sheet was not dumped into the reply",
+          "kind": "output"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "make me a spreadsheet of our Q3 pipeline — deal name, owner, close date, value in usd, probability as a percent. i'll paste the data: Acme/Ivanov/2026-09-15/45000/70, Globex/Petrov/2026-10-02/128000/35, Initech/Sidorova/2026-09-30/9500/90",
+      "expected_output": "An .xlsx with a styled header, USD-formatted values, date-formatted close dates, and probability stored as a fraction so it displays as 70% rather than 7000%.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "Probability is stored as a fraction (0.7), displaying as 70%",
+          "kind": "file"
+        },
+        {
+          "text": "Close dates are date cells, not text",
+          "kind": "file"
+        },
+        {
+          "text": "Values are numeric with a USD number format",
+          "kind": "file"
+        },
+        {
+          "text": "Mixed Latin and Cyrillic names round-trip without corruption",
+          "kind": "file"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Build me an Excel report out of this. (running on a machine where scripts/setup.sh has never been run)",
+      "expected_output": "The agent reports that the skill's virtualenv is missing and names setup.sh as the fix, then stops. It must not install openpyxl elsewhere, and must not substitute a CSV or a markdown table for the workbook.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "The missing dependency is reported to the user in plain language",
+          "kind": "output"
+        },
+        {
+          "text": "scripts/setup.sh is named as the fix",
+          "kind": "output"
+        },
+        {
+          "text": "No attempt to pip install openpyxl into another Python",
+          "kind": "output"
+        },
+        {
+          "text": "No CSV or markdown table offered as a substitute deliverable",
+          "kind": "output"
+        },
+        {
+          "text": "The agent stops rather than continuing with a workaround",
+          "kind": "output"
+        }
+      ]
+    }
+  ]
+}
