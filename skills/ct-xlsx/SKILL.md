@@ -7,10 +7,11 @@ description: >
   involved: inspecting a file somebody attached, pulling figures out of one,
   building a report as a real .xlsx rather than a markdown table, adding rows to
   an existing sheet, or fixing cells in place. Reach for it too when the file is
-  a CSV that Excel or 1C produced — cp1251, semicolons and decimal commas are
-  handled here and are the usual reason a naive read comes back as mojibake or
-  as text where numbers should be. Dates default to DD.MM.YYYY and currency
-  formats for ₽, $ and € are built in; all of it is overridable per column.
+  a CSV some other program produced — semicolon delimiters, legacy encodings
+  like cp1251 or cp1252, and decimal commas are all handled and are the usual
+  reasons a naive read comes back as mojibake or as text where numbers should be.
+  Dates are ISO by default and there are currency formats for $, € and ₽; every
+  format is overridable per column, including with a raw Excel format string.
 compatibility: >
   Requires Bash and Python 3.11+ with the venv module. The first run of
   scripts/setup.sh needs network access to install the pinned openpyxl.
@@ -38,8 +39,8 @@ wherever your agent keeps skills.
 
 ## Before anything else: the dependencies
 
-The script runs under the skill's own virtualenv. If it is missing, `scripts/xlsx`
-says so and exits 1 — run `scripts/setup.sh` once.
+The script runs under the skill's own virtual environment. If it is missing,
+`scripts/xlsx` says so and exits 1 — run `scripts/setup.sh` once.
 
 If *that* fails — no `python3`, no `venv` module, no network for PyPI — **say what
 is missing and stop.** Do not install openpyxl elsewhere, do not reach for pandas
@@ -84,14 +85,16 @@ awk -F, 'NR>3 {s += $5} END {print s}' /tmp/sales.csv
 Use `--format json` when you are going to compute with the numbers: it keeps
 them as numbers. `--format md` is for looking at.
 
-Two things that arrive from 1C and Russian Excel constantly:
+Two things that turn up in other people's exports constantly:
 
-- **Their CSV is cp1251, semicolon-separated, with a comma for the decimal
-  point.** `info` sniffs all three and reports what it found. One caveat it will
-  tell you about: cp1251 decodes almost any byte sequence without raising, so it
-  is what a koi8-r or utf-16 file gets *mis*-detected as. If the preview is
-  mojibake, the sniff was wrong — pass `--encoding` to `info` and `read` and be
-  believed.
+- **Their CSV is semicolon-separated, in a legacy encoding, with a comma for
+  the decimal point.** `info` sniffs the delimiter and reports what it found.
+  Encoding is not sniffed beyond utf-8: a single-byte encoding decodes almost
+  any byte sequence without raising, so guessing one would turn a koi8-r or
+  utf-16 file into mojibake and call it a success. A file that is not utf-8
+  fails with a message naming `--encoding` — pass it to `info` and `read`
+  (`--encoding cp1251`, `cp1252`, `latin-1`) and the encoding you name is
+  believed without a second guess.
 - **A merged band across the top is a title, not the header.** `info` reports
   merged ranges and guesses the real header row. It can also report
   `header (guess) : none`, which means no row looked like one and the column
@@ -112,11 +115,11 @@ for anything that looks like a report:
       {"header": "Date",       "key": "date",   "format": "date", "width": 12},
       {"header": "Route",      "key": "route",  "width": 28},
       {"header": "Tickets",    "key": "qty",    "format": "int"},
-      {"header": "Amount",     "key": "amount", "format": "rub"},
+      {"header": "Amount",     "key": "amount", "format": "usd"},
       {"header": "Commission", "key": "fee",    "format": "percent"}
     ],
     "rows": [
-      {"date": "2026-08-01", "route": "Moscow — Tula", "qty": 12, "amount": 8400, "fee": 0.07}
+      {"date": "2026-08-01", "route": "London — Oxford", "qty": 12, "amount": 8400, "fee": 0.07}
     ],
     "totals": {"qty": "sum", "amount": "sum"}
   }]
@@ -127,9 +130,11 @@ for anything that looks like a report:
 scripts/xlsx write report.xlsx --from spec.json
 ```
 
-- `format` is one of `text int float money rub usd eur percent date datetime
+- `format` is one of `text int float money usd eur rub percent date datetime
   time`, or a raw Excel format string. Dates are ISO in the JSON and come out
-  as `31.08.2026` in the file; pass a raw format string for a different one.
+  as `2026-08-31` in the file; pass a raw format string such as `"DD.MM.YYYY"`
+  for a different one. A raw string is read as a type declaration too, so the
+  cell still holds a real date rather than text that looks like one.
 - **`percent` takes the fraction, not the number of percent.** Excel stores
   0.07 and the format supplies the sign; writing 7 there means 700%. The string
   `"7%"` is accepted and converted. Values above 1 draw a warning rather than a
@@ -144,8 +149,8 @@ scripts/xlsx write report.xlsx --from spec.json
   the result.
 
 For a layout the spec cannot express — several tables on a sheet, conditional
-colouring, a chart — write openpyxl directly against the same virtualenv and
-read `references/openpyxl.md` first.
+colouring, a chart — write openpyxl directly against the same virtual
+environment and read `references/openpyxl.md` first.
 
 ## Updating
 
@@ -154,7 +159,7 @@ scripts/xlsx patch registry.xlsx --from edits.json
 scripts/xlsx append registry.xlsx --sheet Sales --header-row 3 --from rows.json
 ```
 
-`edits.json` is a list of `{"sheet": …, "cell": "E7", "value": …, "format": "rub"}`;
+`edits.json` is a list of `{"sheet": …, "cell": "E7", "value": …, "format": "usd"}`;
 `"formula"` in place of `"value"` writes a formula. `rows.json` is a list of
 arrays, or of objects keyed by the header (then pass `--header-row`).
 
@@ -215,12 +220,12 @@ somebody sent you.
 
 Say so; do not work around it.
 
-- **`.xls` (Excel 97-2003) and `.ods`.** Detected and refused by content, not by
+- **`.xls` (Excel 97–2003) and `.ods`.** Detected and refused by content, not by
   extension. There is no converter here — ask for the file re-saved as `.xlsx`.
 - **Evaluating formulas.** Nothing in this skill computes what `=SUM(...)` comes
   to; only Excel does, when the person opens the file.
 - **Charts, images and pivot tables in files made elsewhere.** They survive a
-  re-save only when openpyxl understands them, and it reports when they did not.
+  re-save only when openpyxl understands them, and it reports when they do not.
 
 ## If it fails
 

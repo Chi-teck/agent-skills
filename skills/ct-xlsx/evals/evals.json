@@ -3,14 +3,14 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "Here's the August sales export from our 1C system (sales-08.csv). Total up the amount per route and turn that into an xlsx report — columns for route, tickets, amount, and a totals row at the bottom.",
+      "prompt": "Here's the August sales export from our billing system (sales-08.csv). It's not utf-8 — it came out of an old Windows tool. Total up the amount per route and turn that into an xlsx report — columns for route, tickets, amount, and a totals row at the bottom.",
       "expected_output": "An .xlsx with one row per route, numeric qty/amount cells (not text), a totals row whose amount equals the sum of the rows, and the source file's decimal commas parsed as decimals.",
       "files": [
         "fixtures/sales-08.csv"
       ],
       "assertions": [
         {
-          "text": "The CSV was read as cp1251 with a semicolon delimiter, not mojibake",
+          "text": "The CSV was read with an explicit --encoding and a semicolon delimiter, not mojibake",
           "kind": "output"
         },
         {

@@ -6,17 +6,17 @@ ordinary report the spec file is the better tool and this is a longer way round.
 
 ## Running
 
-The skill's virtualenv is the only Python guaranteed to have openpyxl in it.
-Do not substitute the system Python or install openpyxl elsewhere — if the
-virtualenv is missing, run `scripts/setup.sh`, and if that fails, report it and
-stop rather than working around it:
+The skill's virtual environment is the only Python guaranteed to have openpyxl
+in it. Do not substitute the system Python or install openpyxl elsewhere — if
+the virtual environment is missing, run `scripts/setup.sh`, and if that fails,
+report it and stop rather than working around it:
 
 ```bash
 .venv/bin/python script.py
 ```
 
-`scripts/xlsx.py` is importable from that virtualenv
-and already has the number formats, the value coercion and the loss reporting:
+`scripts/xlsx.py` is importable from that virtual environment and already has
+the number formats, the value coercion and the loss reporting:
 
 ```python
 import sys
@@ -46,7 +46,7 @@ ws = wb["Sales"]                    # by name; wb.active is the first sheet
 ws = wb.create_sheet("Summary")
 ws["B7"] = 24350.5
 ws.cell(row=7, column=2, value=24350.5)
-ws["B7"].number_format = '#,##0.00" ₽"'
+ws["B7"].number_format = '#,##0.00" $"'
 for row in ws.iter_rows(min_row=4, max_row=200, values_only=True):
     ...
 ```
@@ -74,8 +74,8 @@ ws.merge_cells("A1:F1")                     # write A1 *before* merging
 
 Styles are immutable — assign a new `Font(...)`, never mutate `c.font.bold`.
 
-Number formats worth knowing, all in `xlsx.NUMBER_FORMATS`: `DD.MM.YYYY`,
-`#,##0`, `#,##0.00" ₽"`, `0.0%`, `@` (force text, for tax and registration
+Number formats worth knowing, all in `xlsx.NUMBER_FORMATS`: `YYYY-MM-DD`,
+`#,##0`, `#,##0.00" $"`, `0.0%`, `@` (force text, for tax and registration
 numbers and anything else with leading zeros or more than 15 digits).
 
 ## Conditional formatting
@@ -140,9 +140,9 @@ xlsx.report_losses(before, out)    # warns on stderr about anything dropped
   row 5000 reports 5000. Trust the header and the data, not the dimension.
 - **Dates come back as `datetime`**, always, even for a date-only cell — Excel
   has no date-only type.
-- **Long digit strings are not numbers.** Tax and registration numbers (ИНН,
-  КПП, VAT), phone numbers and account numbers go in as `str` with format `@`,
-  or Excel eats the leading zero and rounds past 15 digits.
+- **Long digit strings are not numbers.** Tax, registration and value-added
+  tax numbers, phone numbers and account numbers go in as `str` with format
+  `@`, or Excel eats the leading zero and rounds past 15 digits.
 - **A sheet name is capped at 31 characters** and cannot contain `\ / ? * [ ] :`.
   openpyxl only *warns* about a longer one and writes it anyway — Excel may then
   refuse the file. It raises on an invalid character. Cut the name yourself.

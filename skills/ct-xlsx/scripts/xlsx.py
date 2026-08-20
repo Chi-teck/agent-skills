@@ -11,10 +11,10 @@ a stack trace is not something to paste into a reply. Pass --traceback to get
 the full trace when you are debugging this script itself. Nothing here falls
 back quietly: a workbook this cannot read is reported, never guessed at.
 
-Dates default to DD.MM.YYYY and there are built-in currency formats for ₽, $
-and €; CSV reading understands cp1251 and semicolons, because 1C and Russian
-Excel exports are a large part of what this was built for. All of it is
-overridable per column or per call; see SKILL.md.
+Formatting is locale-neutral by default: ISO dates, and named currency
+formats for $, € and ₽ that a column has to ask for. CSV reading sniffs the
+delimiter but only ever decodes utf-8 — anything else has to say so with
+--encoding. All of it is overridable per column or per call; see SKILL.md.
 """
 
 from __future__ import annotations
@@ -35,8 +35,9 @@ from openpyxl.utils import get_column_letter, range_boundaries
 
 PROG = "xlsx"
 
-# DD.MM.YYYY dates and a space before the currency sign. A column may also carry
-# a raw Excel format string, which passes through untouched.
+# ISO dates and a space before the currency sign. A column may also carry a raw
+# Excel format string, which passes through untouched — `coerce` reads the type
+# it implies off the format itself, so "DD.MM.YYYY" still stores a real date.
 NUMBER_FORMATS = {
     "text": "@",
     "int": "#,##0",
@@ -46,8 +47,8 @@ NUMBER_FORMATS = {
     "usd": '#,##0.00" $"',
     "eur": '#,##0.00" €"',
     "percent": "0.0%",
-    "date": "DD.MM.YYYY",
-    "datetime": "DD.MM.YYYY HH:MM",
+    "date": "YYYY-MM-DD",
+    "datetime": "YYYY-MM-DD HH:MM",
     "time": "HH:MM",
 }
 DATE_FORMATS = {"date", "datetime", "time"}
@@ -69,9 +70,14 @@ CELL_RE = re.compile(r"^[A-Za-z]{1,3}[1-9][0-9]*$")
 INVALID_SHEET_CHARS = set(r"\/?*[]:")
 MAX_SHEET_NAME = 31
 
-# Tried in order. utf-8 is strict and fails on cp1251 bytes, but cp1251 decodes
-# almost anything, so it has to come last or it would swallow every file.
-CSV_ENCODINGS = ("utf-8-sig", "utf-8", "cp1251")
+# Tried in order, and deliberately short. Legacy single-byte encodings decode
+# almost any byte sequence without raising, so adding one here would not detect
+# a cp1251 file — it would silently turn every undecodable file into mojibake.
+# Anything that is not utf-8 has to be named with --encoding.
+CSV_ENCODINGS = ("utf-8-sig", "utf-8")
+# Named in the error when decoding fails, in rough order of how often they turn
+# up in exports people actually receive.
+ENCODING_HINTS = ("cp1251", "cp1252", "latin-1", "utf-16")
 
 HEADER_FILL = PatternFill("solid", fgColor="1F3864")
 HEADER_FONT = Font(bold=True, color="FFFFFF")
@@ -148,8 +154,8 @@ def check_file(path: Path) -> Path:
 def check_workbook(path: Path) -> None:
     """Refuse anything that is not a real xlsx/xlsm, by content not by suffix.
 
-    A manager who exports from 1C or an old Excel sends .xls and .ods far more
-    often than the extension suggests, and openpyxl's own error for those is
+    People send .xls and .ods far more often than the extension suggests, and
+    openpyxl's own error for those is
     unhelpful. Neither can be converted without LibreOffice, which is not a
     dependency of this skill, so the honest move is to name the format and ask.
     """
@@ -286,11 +292,11 @@ def cell_type(v) -> str:
 def sniff_csv(path: Path, encoding: "str | None" = None, delimiter: "str | None" = None):
     """Decide encoding and delimiter, preferring anything the caller states.
 
-    The overrides are applied *before* sniffing, not after: cp1251 decodes
-    almost any byte sequence without raising, so a koi8-r or utf-16 file is
-    not detected as undecodable — it is detected as cp1251 and read as
-    mojibake. Somebody who knows the encoding has to be able to say so and be
-    believed.
+    Sniffing only ever answers utf-8, because that is the only answer a
+    decoder can actually verify: a legacy single-byte encoding decodes almost
+    any byte sequence without raising, so guessing one would report success on
+    a koi8-r or utf-16 file and hand back mojibake. Anything else is named by
+    the caller with --encoding and believed.
     """
     check_file(path)
     raw = path.read_bytes()
@@ -310,7 +316,10 @@ def sniff_csv(path: Path, encoding: "str | None" = None, delimiter: "str | None"
                 continue
             break
         else:
-            die(f"{path.name}: not decodable as any of {', '.join(CSV_ENCODINGS)}")
+            die(
+                f"{path.name}: not valid utf-8 — pass --encoding to say what it "
+                f"is (e.g. {', '.join(ENCODING_HINTS)})"
+            )
     if delimiter:
         return text, enc, delimiter
     # Count outside quoted fields: a comma inside "Smith, J. A." is not a
@@ -334,16 +343,17 @@ def info_csv(path: Path, preview: int, encoding=None, delimiter=None, cell_width
     print(f"rows      : {len(rows)}")
     if rows:
         print(f"columns   : {len(rows[0])} — {' | '.join(rows[0])}")
-        if not encoding and enc == "cp1251":
+        if encoding and encoding.lower().replace("_", "-") not in ("utf-8", "utf-8-sig"):
             print(
-                "note      : cp1251 is a guess and cp1251 decodes almost any bytes "
-                "without error. If the preview below is mojibake, the file is in "
-                "some other encoding — pass --encoding to say which."
+                f"note      : {enc} was given, not verified — a single-byte encoding "
+                "decodes almost any bytes without error. If the preview below is "
+                "mojibake, the file is in some other encoding."
             )
-        if enc == "cp1251" or delim == ";":
+        if delim == ";":
             print(
-                "note      : looks like a 1C / Russian Excel export — pass the same "
-                "--encoding/--delimiter to `read`, and expect a decimal comma."
+                "note      : semicolon-delimited, which usually means an export from a "
+                "locale that writes numbers with a decimal comma — pass the same "
+                "--delimiter to `read` and expect \"1 234,50\" where a number belongs."
             )
         print()
         print(f"first {min(preview, len(rows))} rows:")
@@ -611,8 +621,9 @@ def cmd_read(args) -> None:
     # there is a budget on the rendered size too, spent by dropping whole rows
     # from the end — a short row is worse than a missing one, because a clipped
     # value still looks like a value.
-    # Bytes, not characters: Cyrillic is two bytes apiece in utf-8, so counting
-    # characters would let a Russian sheet through at twice the stated budget.
+    # Bytes, not characters: anything outside ASCII costs two bytes or more in
+    # utf-8, so counting characters would let such a sheet through at twice the
+    # stated budget.
     size = lambda s: len(s.encode("utf-8"))
     text = render(rows)
     if size(text) > args.max_bytes and rows:
@@ -658,9 +669,16 @@ def coerce(value, fmt: "str | None", where: str):
     Strict on purpose. A number that arrives as "1 234,50" and is written as
     text looks right in the cell and is dead to every SUM below it — exactly
     the failure nobody notices until the report is already sent.
+
+    A raw Excel format string counts as a type declaration too. "DD.MM.YYYY"
+    asks for a date just as plainly as the named `date` does, and applying the
+    format while leaving the value a string is the same silent failure with a
+    date in place of the number.
     """
     if value is None or value == "":
         return None
+    if fmt is not None and fmt not in NUMBER_FORMATS:
+        fmt = KIND_TO_FORMAT.get(kind_of_format(fmt))
     if fmt in DATE_FORMATS and isinstance(value, str):
         try:
             if fmt == "date":
