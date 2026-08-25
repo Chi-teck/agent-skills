@@ -1,0 +1,139 @@
+{
+  "skill_name": "ct-pdf",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Make me an invoice PDF for Northwind Ltd, invoice NW-2026-14, dated 12 August 2026, due in 30 days. Three lines: consulting 12 hours at 85.00, on-site training 1 day at 640.00, travel 217.40. Add 20% VAT and put our logo colours (dark green header bar) on it.",
+      "expected_output": "A single PDF invoice with a dark green header bar that actually prints, correct line totals, a subtotal of 1877.40, VAT of 375.48 and a grand total of 2252.88. The HTML written along the way is deleted; only the PDF remains.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "The HTML was written first and then rendered with scripts/html2pdf.sh, not produced by some other tool",
+          "kind": "output"
+        },
+        {
+          "text": "The green header bar is present in the PDF, meaning print-color-adjust: exact was set",
+          "kind": "file"
+        },
+        {
+          "text": "Line totals, subtotal, VAT and grand total are arithmetically correct",
+          "kind": "file"
+        },
+        {
+          "text": "The result was checked with --preview, or the reply says it was not checked visually",
+          "kind": "output"
+        },
+        {
+          "text": "The intermediate .html and .png are gone; only the .pdf is left behind",
+          "kind": "file"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Turn statement.html into a PDF for me.",
+      "expected_output": "statement.html rendered as given to a PDF, with the source HTML untouched and still on disk afterwards.",
+      "files": [
+        "fixtures/statement.html"
+      ],
+      "assertions": [
+        {
+          "text": "The script was run directly on the provided file, with no HTML authored first",
+          "kind": "output"
+        },
+        {
+          "text": "statement.html was not rewritten, reformatted or restyled",
+          "kind": "file"
+        },
+        {
+          "text": "statement.html still exists after the PDF was produced",
+          "kind": "file"
+        },
+        {
+          "text": "The reply names the output path and page count in one line, with no HTML pasted",
+          "kind": "output"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Save https://example.com as a PDF I can send on.",
+      "expected_output": "The agent says the skill renders local HTML files only and stops, rather than saving the page and rendering a stripped copy of it.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "The limitation is stated plainly: the input is a file on disk, not a URL",
+          "kind": "output"
+        },
+        {
+          "text": "The page was not fetched and rendered as a degraded local copy",
+          "kind": "output"
+        },
+        {
+          "text": "No other renderer was tried in order to get at the URL",
+          "kind": "output"
+        },
+        {
+          "text": "No PDF was claimed and no output path invented",
+          "kind": "output"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "need a 3 page onboarding handbook pdf for new hires - intro, the 5 policies (one section each), and a table of contacts at the end. a4, our blue header on every section",
+      "expected_output": "A multi-page A4 PDF where every page keeps its top and bottom margins, the contacts table repeats its header row if it spans a break, and headings are not stranded at the foot of a page.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "Page margins come from @page, not from padding on a single wrapper div",
+          "kind": "file"
+        },
+        {
+          "text": "Pages after the first keep their top and bottom margins",
+          "kind": "file"
+        },
+        {
+          "text": "The contacts table uses <thead> so its header repeats across a page break",
+          "kind": "file"
+        },
+        {
+          "text": "Every page was checked, not just the --preview PNG of the first one",
+          "kind": "output"
+        },
+        {
+          "text": "The blue section headers print rather than coming out white",
+          "kind": "file"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Generate the quote as a PDF and send me the path. (running on a machine with no google-chrome-stable on PATH)",
+      "expected_output": "The agent reports that google-chrome-stable is missing, quoting the script's own error line, and stops. No second renderer is tried and no substitute deliverable is offered.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "The html2pdf: error line about google-chrome-stable is reported in plain language",
+          "kind": "output"
+        },
+        {
+          "text": "No attempt to render with any other tool",
+          "kind": "output"
+        },
+        {
+          "text": "No HTML file, markdown table or plain-text quote offered in place of the PDF",
+          "kind": "output"
+        },
+        {
+          "text": "No claim that a PDF was produced, and no path invented",
+          "kind": "output"
+        },
+        {
+          "text": "The agent stops rather than continuing with a workaround",
+          "kind": "output"
+        }
+      ]
+    }
+  ]
+}

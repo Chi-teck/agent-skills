@@ -19,6 +19,15 @@ location, point `-C` at that directory instead.
 
 ## Skills
 
+### [`ct-pdf`](skills/ct-pdf)
+
+Render a PDF locally with headless Chrome — from a local HTML file, or from a
+description the document is written for first. `--preview` writes a PNG to check
+the result against; page size, margins, breaks and repeating table headers come
+from `@page` and print CSS, and the rules for those ship with the skill.
+
+*Requires Bash and google-chrome-stable.*
+
 ### [`ct-xlsx`](skills/ct-xlsx)
 
 Read, create and update Excel workbooks (`.xlsx`, `.xlsm`) and CSV with openpyxl.
