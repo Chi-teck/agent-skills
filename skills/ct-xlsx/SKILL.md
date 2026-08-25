@@ -56,15 +56,16 @@ scripts/xlsx read sales.xlsx --range B3:D200 --format json
 ```
 
 On a workbook with many sheets or many columns, `info` describes all of them and that adds up — pass
-`--sheet` once you know which one you want, and `--max-cols` / `--cell-width` if the preview is
-still unwieldy.
+`--sheet` once you know which one you want, and `--preview N` / `--max-cols` / `--cell-width` if the
+preview is still unwieldy. The column types come off the first 200 rows, and `info` says so when the
+sheet is longer than that — a column that turns to text at row 250 is invisible from up here.
 
 **Never pull a whole sheet into the conversation.** A registry with a few thousand rows is not a
-thing to look at; it is a thing to reduce. `read` is bounded three ways — 50 rows, 30 columns, and
-60 KB of rendered output — and it warns on stderr whenever a bound actually bit, naming what you did
-not see. Take those warnings seriously: a total computed over the visible third of a sheet looks
-exactly like a correct one. Raise a bound when you have a reason; for anything genuinely big, dump
-it and work on disk:
+thing to look at; it is a thing to reduce. `read` is bounded three ways — `--max-rows 50`,
+`--max-cols 30` and `--max-bytes 60000` of rendered output — and it warns on stderr whenever a bound
+actually bit, naming what you did not see. Take those warnings seriously: a total computed over the
+visible third of a sheet looks exactly like a correct one. Raise a bound when you have a reason; for
+anything genuinely big, dump it and work on disk:
 
 ```bash
 scripts/xlsx to-csv sales.xlsx --sheet Sales -o /tmp/sales.csv
@@ -72,12 +73,18 @@ awk -F, 'NR>3 {s += $5} END {print s}' /tmp/sales.csv
 ```
 
 Use `--format json` when you are going to compute with the numbers: it keeps them as numbers.
-`--format md` is for looking at.
+`--format md` is for looking at. `--formulas` shows the formula text where `read` would otherwise
+show what it computed to.
+
+`to-csv` says on stderr if the sheet holds formulas that nothing ever cached a result for: those
+land in the dump as `=SUM(B2:B4)` and `awk` reads them as 0. It also refuses to overwrite an
+existing file — `--force` if you mean it, `-o` for somewhere else.
 
 Two things that constantly turn up in other people's exports:
 
 - **Their CSV is semicolon-separated, in a legacy encoding, with a comma for the decimal point.**
-  `info` sniffs the delimiter and reports what it found. Encoding is not sniffed beyond utf-8: a
+  `info` sniffs the delimiter and reports what it found — pass the same `--delimiter` to `read` if
+  the guess was wrong or you would rather not guess. Encoding is not sniffed beyond utf-8: a
   single-byte encoding decodes almost any byte sequence without raising, so guessing one would turn
   a koi8-r or utf-16 file into mojibake and call it a success. A file that is not utf-8 fails with a
   message naming `--encoding` — pass it to `info` and `read` (`--encoding cp1251`, `cp1252`,
@@ -123,7 +130,11 @@ scripts/xlsx write report.xlsx --from spec.json
 - **`percent` takes the fraction, not the number of percent.** Excel stores 0.07 and the format
   supplies the sign; writing 7 there means 700%. The string `"7%"` is accepted and converted. Values
   above 1 draw a warning rather than a refusal, because 150% growth is a real thing to report.
+- **`text` means text.** A number under a `text` column is stored as a string, which is the point:
+  an account, tax or phone number left as a number is rounded past its fifteenth digit on display.
 - `rows` may be objects keyed by `key`, or plain arrays in column order.
+- Two sheets cannot share a name — Excel forbids it, and it is refused rather than renamed.
+- `write` refuses to overwrite an existing workbook; pass `--force` when replacing one is the point.
 - A styled header, frozen panes and an autofilter are on by default; `title`, `totals`,
   `totals_label`, `width`, `freeze_header` and `autofilter` are optional. The totals row is labelled
   `Total` unless `totals_label` says otherwise. `totals` only sums, and only against a key that
@@ -149,12 +160,16 @@ header (then pass `--header-row`).
 it understood, and a file made in Excel carries parts it did not. `patch` and `append` reload the
 saved file and report anything that actually went missing — but a report after the fact is no use if
 you have already overwritten the only copy. If `info` shows charts, images, pivot tables or VBA, say
-what is at risk and get a go-ahead, or write to a new file with `-o`.
+what is at risk and get a go-ahead, or write to a new file with `-o`. `-o` will not clobber a file
+that is already there — `--force` if that is what you want.
 
-Three more that bite:
+Four more that bite:
 
-- `append` with no `--at` adds rows **after the last one**, which on a table with a totals row means
-  below the total. It warns; take the warning.
+- `append` with no `--at` adds rows **after the last one holding data**, which on a table with a
+  totals row means below the total. It warns; take the warning. Rows below the data that are only
+  styled are ignored, and it says when it ignored some.
+- `--at` is refused outright when the insertion would shift a formula or a merged band below it,
+  because openpyxl moves the cells and leaves the references and the merges where they were.
 - A totals row written by this skill holds a **number**, not a formula, so it does not follow rows
   you add later. Recompute it and `patch` it.
 - **Values are coerced to match the column they land in.** `append` reads the intent off the number

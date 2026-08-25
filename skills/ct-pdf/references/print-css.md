@@ -23,11 +23,50 @@ when it is not enough.
   @page landscape { size: A4 landscape; margin: 15mm; }
   .landscape { page: landscape; }
   ```
-- `margin` here is the *printable margin*. Chrome's `--print-to-pdf` ignores `@page` margin
-  **boxes** (e.g. `@top-center { content: ... }`), so do not rely on CSS-generated running
-  headers/footers — build them into the page flow instead, or repeat a `position: fixed` element.
-  A fixed element is painted over the page, not inside the margin: reserve its height in the `@page`
-  margin (or as `body` padding) or it lands on top of the first line of every page.
+- `margin` here is the *printable margin*, and the margin **boxes** paint inside it — see below.
+
+### Margin boxes: running headers, footers, page numbers
+
+Chrome renders `@page` margin boxes, so a header or a page-numbered footer is CSS rather than
+markup. It sits in the margin, not in the flow, so nothing has to reserve room for it:
+
+```css
+@page { size: A4; margin: 20mm;
+  @top-left      { content: url("data:image/svg+xml,…"); }   /* a logo works */
+  @top-right     { content: "ACME Ltd"; font: 9pt Helvetica; color: #666; }
+  @bottom-center { content: counter(page) " of " counter(pages); font: 9pt Helvetica; } }
+
+/* Page selectors work, so a cover page can drop the chrome. */
+@page :first { @top-right { content: none; } @bottom-center { content: none; } }
+/* :left / :right for a document printed double-sided. */
+@page :left  { @bottom-left  { content: counter(page); } }
+```
+
+**What does not work: `string-set` + `content: string(…)`.** A running header that names the current
+chapter prints empty. Everything else here works.
+
+This was not always true — Chrome ignored margin boxes for years, and the previous version of this
+file said so. Re-check it in one render before trusting either answer:
+
+```bash
+cat > /tmp/mb.html <<'EOF'
+<style>
+@page { size: A4; margin: 20mm;
+  @top-center { content: "RUNNING HEADER"; }
+  @bottom-right { content: "Page " counter(page) " of " counter(pages); } }
+.p { break-after: page; }
+</style>
+<div class=p>One</div><div class=p>Two</div><div>Three</div>
+EOF
+scripts/html2pdf.sh /tmp/mb.html /tmp/mb.pdf && pdftotext /tmp/mb.pdf -
+```
+
+Three pages, each with the header and its own `Page N of 3`, means margin boxes work.
+Verified on `google-chrome-stable` 151.0.7922.173.
+
+**The `position: fixed` fallback**, for anything a margin box cannot express: a fixed element is
+painted over the page rather than inside the margin, so reserve its height in the `@page` margin (or
+as `body` padding) or it lands on top of the first line of every page.
 
 ### Two margin strategies
 
@@ -211,6 +250,7 @@ preview comes from poppler instead:
 | Boxes (`□□□`) where CJK, Arabic or emoji should be | no installed font covers the script; check with `fc-list ':charset=…' family`. |
 | Heading stranded alone at the foot of a page | `break-after: avoid` on the heading only; add `h2 + * { break-before: avoid }`. |
 | Date/URL printed in margins | add `--no-pdf-header-footer`. |
+| Running header in a margin box is empty | `content: string(…)` — Chrome does not support it. Fixed text, `counter(page)` and `url(…)` do work. |
 | Content spills to a 2nd page unexpectedly | `.page` uses `height` instead of `min-height`, or padding+content exceeds page height. |
 | Pages 2+ start at the paper edge (top/bottom margins only on first/last page) | page margins emulated with padding on a single wrapper div; move them to `@page` margin, or use one wrapper per page. |
 | Headless exits doing nothing / lock error | another Chrome is running; use `--user-data-dir="$(mktemp -d)"`. |

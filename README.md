@@ -35,7 +35,8 @@ Read, create and update Excel workbooks (`.xlsx`, `.xlsm`) and CSV with openpyxl
 delimiters, decodes legacy encodings on request (`--encoding cp1251`), and turns decimal commas into
 real numbers. ISO dates by default; `$`, `€`, `₽` and raw Excel formats per column.
 
-*Requires Bash and Python 3.11+.*
+*Requires Bash and Python 3.11+ with the `venv` module. Run `scripts/setup.sh` once after
+installing — it needs network access to fetch the pinned openpyxl.*
 
 ## License
 

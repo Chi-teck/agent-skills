@@ -21,6 +21,16 @@
 @page landscape { size: A4 landscape; margin: 15mm; }
 .landscape { page: landscape; }
 
+/* A page number, for anything longer than one page. Margin boxes paint inside
+   the margin, so nothing in the flow has to make room. Uncomment to use — a
+   one-page letter does not want a "1" at the foot of it. Fixed text and
+   content: url(…) work up here too; content: string(…) does not. */
+/*
+@page        { @bottom-center { content: counter(page) " of " counter(pages);
+                               font: 8.5pt Helvetica; color: #777; } }
+@page :first { @bottom-center { content: none; } }
+*/
+
 /* --- colour -------------------------------------------------------------- */
 
 /* Without this Chrome drops every background when printing. It is inherited,

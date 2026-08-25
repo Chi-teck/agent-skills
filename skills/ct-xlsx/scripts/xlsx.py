@@ -57,6 +57,7 @@ NUMERIC_FORMATS = {"int", "float", "money", "rub", "usd", "eur", "percent"}
 # `append` has no spec telling it what a column holds, so it reads the intent
 # off the number format of the row it is copying from and coerces to match.
 KIND_TO_FORMAT = {
+    "text": "text",
     "number": "float",
     "percent": "percent",
     "date": "date",
@@ -204,10 +205,23 @@ def pick_sheet(wb, name: "str | None"):
 # rendering
 # --------------------------------------------------------------------------- #
 
-def fmt_value(v) -> str:
+def fmt_value(v, exact: bool = False) -> str:
+    """Render a cell value as text.
+
+    `exact` is for the dumps somebody computes against — csv, tsv, to-csv —
+    where dropping the seconds off a timestamp is a quiet data loss. It keeps
+    whatever time the value carries and no more: Excel stores a plain date as
+    midnight, so writing "00:00:00" after every date would be noise in the
+    common case. The friendly rendering below is for the preview grid, which
+    exists to show the shape of the data rather than to carry it.
+    """
     if v is None:
         return ""
     if isinstance(v, (dt.datetime, dt.date, dt.time)):
+        if exact:
+            if isinstance(v, dt.datetime):
+                return v.isoformat(sep=" ") if v.time() != dt.time(0) else v.date().isoformat()
+            return v.isoformat()
         if isinstance(v, dt.datetime):
             return v.strftime("%Y-%m-%d %H:%M") if (v.hour or v.minute) else v.strftime("%Y-%m-%d")
         return v.isoformat()
@@ -251,7 +265,7 @@ def as_csv(rows: "list[list]", delimiter: str = ",") -> str:
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=delimiter, lineterminator="\n")
     for row in rows:
-        w.writerow([fmt_value(c) for c in row])
+        w.writerow([fmt_value(c, exact=True) for c in row])
     return buf.getvalue().rstrip("\n")
 
 
@@ -468,7 +482,14 @@ def info_workbook(
             print("                   rows included. Check the preview yourself.")
         body = grid[(header_row + 1):] if header_row is not None else grid
         if body:
-            print("  columns        :")
+            # The types below come off a sample, and `259 rows` three lines up
+            # reads as though they covered all of it. A column that turns to
+            # text at row 203 is exactly what this bound hides.
+            scanned = min(rows_n, sample)
+            print(
+                "  columns        :"
+                + (f" (typed from the first {scanned} of {rows_n} rows)" if scanned < rows_n else "")
+            )
             for ci in range(shown_cols):
                 col = [r[ci] for r in body if ci < len(r)]
                 kinds: "dict[str, int]" = {}
@@ -555,6 +576,11 @@ def guess_header(grid) -> "int | None":
 def cmd_read(args) -> None:
     path = Path(args.file)
     if path.suffix.lower() in (".csv", ".tsv", ".txt"):
+        if args.range:
+            die(
+                "--range addresses a workbook sheet; a CSV has no A1 grid. Bound "
+                "it with --max-rows/--max-cols, or slice the file with awk."
+            )
         text, enc, delim = sniff_csv(path, args.encoding, args.delimiter)
         all_rows = list(csv.reader(io.StringIO(text), delimiter=delim))
         rows = all_rows[: args.max_rows]
@@ -655,8 +681,19 @@ def cmd_to_csv(args) -> None:
     with out.open("w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh, delimiter=args.delimiter, lineterminator="\n")
         for row in rows:
-            w.writerow([fmt_value(c) for c in row])
+            w.writerow([fmt_value(c, exact=True) for c in row])
     print(f"wrote {out} ({len(rows)} rows, {wsf.max_column} cols, utf-8)")
+    # read_grid falls back to the formula text when nothing cached a result, so
+    # a file written by a tool and never opened in Excel dumps "=SUM(B2:B4)"
+    # where a number belongs — and the `awk` this dump exists to feed reads that
+    # as 0. Nobody looks at a to-csv dump directly, so it has to be said here.
+    leaked = [v for row in rows for v in row if isinstance(v, str) and v.startswith("=")]
+    if leaked:
+        warn(
+            f"{out.name} holds {len(leaked)} formula{'' if len(leaked) == 1 else 's'} "
+            f"as text (e.g. {leaked[0][:40]}) — nothing cached their results, so they "
+            "are not numbers. Anything summing that column reads them as 0."
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -679,6 +716,12 @@ def coerce(value, fmt: "str | None", where: str):
         return None
     if fmt is not None and fmt not in NUMBER_FORMATS:
         fmt = KIND_TO_FORMAT.get(kind_of_format(fmt))
+    if fmt == "text" and not isinstance(value, str):
+        # Declaring a text column is how you say "Excel must not treat this as a
+        # number". A 16-digit account number left as an int is still stored as
+        # one and rounded past the 15th digit on display, which is the whole
+        # thing the declaration was there to prevent.
+        return str(value)
     if fmt in DATE_FORMATS and isinstance(value, str):
         try:
             if fmt == "date":
@@ -742,6 +785,13 @@ def write_sheet(wb, spec: dict, index: int) -> "tuple[str, int]":
     if not isinstance(spec, dict):
         die(f"{where}: expected an object describing a sheet, got {type(spec).__name__}")
     name = check_sheet_name(spec.get("name") or f"Sheet{index + 1}", where)
+    # openpyxl renames a colliding sheet rather than raising, so the success
+    # line would name two sheets where the file holds "Sales" and "Sales1".
+    if name in [w.title for w in wb.worksheets[:index]]:
+        die(
+            f"{where}: sheet name {name!r} is already taken by an earlier sheet. "
+            "Excel cannot hold two sheets with the same name."
+        )
     ws = wb.active if index == 0 else wb.create_sheet()
     ws.title = name
 
@@ -882,7 +932,7 @@ def cmd_write(args) -> None:
     wb = Workbook()
     written = [write_sheet(wb, s, i) for i, s in enumerate(sheets)]
     wb.save(out)
-    parts = ", ".join(f"{n} ({r} rows)" for n, r in written)
+    parts = ", ".join(f"{n} ({r} row{'' if r == 1 else 's'})" for n, r in written)
     print(f"wrote {out} ({out.stat().st_size} bytes) — {parts}")
 
 
@@ -933,12 +983,29 @@ def report_losses(before: "dict[str, int]", out: Path) -> None:
     )
 
 
+def check_out(path: Path, args) -> Path:
+    """Where the result goes, refusing to flatten an unrelated file on the way.
+
+    `-o` is what SKILL.md recommends as the *safe* option when a re-save would
+    put charts or VBA at risk, so it is the last flag that should silently
+    overwrite whatever is already at that path. Writing back over the input is
+    the in-place edit that was asked for and needs no --force.
+    """
+    if not args.out:
+        return path
+    out = Path(args.out)
+    if out.resolve() != path.resolve() and out.exists() and not args.force:
+        die(f"{out} exists — pass --force to overwrite it, or -o some other path")
+    return out
+
+
 def cmd_patch(args) -> None:
     path = Path(args.file)
     check_workbook(path)
     edits = load_json(args.edits, "edits")
     if not isinstance(edits, list):
         die(f"{args.edits}: expected a list of edits")
+    out = check_out(path, args)
     wb = load_workbook(path, keep_vba=path.suffix.lower() == ".xlsm")
     before = inventory(wb)
     formulas = 0
@@ -971,7 +1038,6 @@ def cmd_patch(args) -> None:
         # Excel recalculates on open, so the person sees numbers. Until then the
         # file has none — anything reading it as data gets None.
         wb.calculation.fullCalcOnLoad = True
-    out = Path(args.out) if args.out else path
     wb.save(out)
     report_losses(before, out)
     note = f" ({formulas} formula(s) — recalculated when someone opens the file)" if formulas else ""
@@ -1005,6 +1071,24 @@ def column_formats(ws, upto_row: int, limit: int = 50) -> "list[str]":
     return formats
 
 
+def last_data_row(ws) -> int:
+    """The last row that actually holds a value.
+
+    `ws.max_row` counts formatted-but-empty rows, so a sheet somebody styled to
+    row 5000 reports 5000 and an append lands 4998 rows under the table —
+    outside the autofilter, invisible to every SUM over the data, and reported
+    as a success. Styling that outruns the data is what a spreadsheet looks like
+    after a column has been formatted or a template cleared, so this is the
+    common case rather than the odd one.
+    """
+    for r in range(ws.max_row, 0, -1):
+        for c in range(1, ws.max_column + 1):
+            v = ws.cell(row=r, column=c).value
+            if v is not None and str(v).strip() != "":
+                return r
+    return 0
+
+
 def looks_like_totals(ws, row: int) -> bool:
     """A bold label in the first column *and* a number somewhere in the row.
 
@@ -1033,19 +1117,21 @@ def cmd_append(args) -> None:
         die(f"{args.rows}: expected a list of rows")
     if not rows:
         die(f"{args.rows}: no rows to append")
+    out = check_out(path, args)
     wb = load_workbook(path, keep_vba=path.suffix.lower() == ".xlsm")
     before = inventory(wb)
     ws = pick_sheet(wb, args.sheet)
-    last = ws.max_row
-    if args.at is not None and not 1 <= args.at <= last + 1:
+    used = ws.max_row
+    last = last_data_row(ws)
+    if args.at is not None and not 1 <= args.at <= used + 1:
         die(
-            f"--at {args.at} is outside {ws.title!r}, which has rows 1–{last}. "
-            f"Use --at 1..{last} to insert, or leave it off to append at the end."
+            f"--at {args.at} is outside {ws.title!r}, which has rows 1–{used}. "
+            f"Use --at 1..{used} to insert, or leave it off to append at the end."
         )
     header = None
     if args.header_row:
-        if not 1 <= args.header_row <= last:
-            die(f"--header-row {args.header_row} is outside {ws.title!r} (1–{last})")
+        if not 1 <= args.header_row <= used:
+            die(f"--header-row {args.header_row} is outside {ws.title!r} (1–{used})")
         header = [c.value for c in ws[args.header_row]]
     formats = column_formats(ws, last)
 
@@ -1064,6 +1150,17 @@ def cmd_append(args) -> None:
                 f"--at {args.at} would shift {len(below)} formula cell(s) "
                 f"({', '.join(below[:5])}) whose references openpyxl does not "
                 "update. Append at the end instead, or rewrite the sheet."
+            )
+        # Same story for merged ranges: the cells under a band move down and the
+        # band does not, leaving a merge over three empty cells and an unmerged
+        # orphan below it. A title band above the insertion point is untouched,
+        # so only the ones reaching to it or past it are refused.
+        bands = [str(m) for m in ws.merged_cells.ranges if m.max_row >= args.at]
+        if bands:
+            die(
+                f"--at {args.at} would shift {len(bands)} merged range(s) "
+                f"({', '.join(bands[:5])}) which openpyxl does not move. "
+                "Append at the end instead, or rewrite the sheet."
             )
         # A totals row below the insertion point holds a value, not a formula
         # (see write_sheet), so it is now stale by exactly the rows just added.
@@ -1084,6 +1181,16 @@ def cmd_append(args) -> None:
         start = args.at
     else:
         start = last + 1
+        # A gap of one is an empty row somebody styled just under the table, and
+        # writing into it is what was wanted anyway. A gap of more than that is
+        # a formatted-but-empty region, and landing in the middle of it would put
+        # the new rows nowhere near the table.
+        if used - last > 1:
+            warn(
+                f"{ws.title!r} reports {used} rows but the last one holding data "
+                f"is {last} — everything below that is styled and empty. "
+                f"Appending at row {start}, not row {used + 1}."
+            )
         # This skill writes its own totals row in bold, and so does everyone
         # else; appending under one puts new data below the sum of the old.
         if looks_like_totals(ws, last):
@@ -1146,11 +1253,13 @@ def cmd_append(args) -> None:
             f"{get_column_letter(min_col)}{min_row}:"
             f"{get_column_letter(max_col)}{last + len(rows)}"
         )
-    out = Path(args.out) if args.out else path
     wb.save(out)
     report_losses(before, out)
     where = f"at row {start}" if args.at else f"after row {last}"
-    print(f"appended {len(rows)} rows to {out} ({ws.title}, {where}, now {ws.max_row} rows)")
+    print(
+        f"appended {len(rows)} row{'' if len(rows) == 1 else 's'} to {out} "
+        f"({ws.title}, {where}, now {last_data_row(ws)} rows)"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1202,6 +1311,7 @@ def main() -> None:
     s.add_argument("file")
     s.add_argument("--from", dest="edits", required=True, metavar="EDITS.JSON")
     s.add_argument("-o", "--out", help="write elsewhere instead of in place")
+    s.add_argument("--force", action="store_true", help="let -o overwrite an existing file")
 
     s = sub.add_parser("append", help="add rows to the end of a sheet")
     s.add_argument("file")
@@ -1209,7 +1319,8 @@ def main() -> None:
     s.add_argument("--sheet")
     s.add_argument("--header-row", type=int, help="row holding the column names, for object rows")
     s.add_argument("--at", type=int, metavar="ROW", help="insert at this row instead of at the end")
-    s.add_argument("-o", "--out")
+    s.add_argument("-o", "--out", help="write elsewhere instead of in place")
+    s.add_argument("--force", action="store_true", help="let -o overwrite an existing file")
 
     args = p.parse_args()
     if args.cmd == "info":

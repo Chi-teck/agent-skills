@@ -24,7 +24,7 @@ skills.
 |----------------------|-----------------------------------------------------------------------|
 | `-p`, `--preview`    | one PNG per page of the finished PDF, in `<output>-preview/`          |
 | `-r`, `--dpi N`      | preview resolution (default `100`, which puts A4 at 827×1169 px)      |
-| `--pages N`          | rasterise only the first N pages, when only the opening pages matter  |
+| `--pages N`          | with `-p`, only the first N pages — when just the opening matters     |
 | `-t`, `--timeout MS` | wait MS for a font, image or script off the network                   |
 | `-h`, `--help`       | the same table, from the script                                       |
 
@@ -35,9 +35,11 @@ when that is not enough.
 Omit the output path and the PDF is named after the input. Either way the script prints where it
 landed, how large it is and how many pages it came to.
 
-**The input is a local HTML file — never a description, never a URL.** If a description is all you
-were given, write the HTML first and then run the script on that file. A URL is refused outright;
-see *What it cannot do*.
+**The input is a local `.html` file — never a description, never a URL.** If a description is all
+you were given, write the HTML first and then run the script on that file. A URL is refused
+outright; see *What it cannot do*. So is anything that is not `.html`, `.htm` or `.xhtml`: Chrome
+picks its parser off the extension, so a `.md` or a `.txt` renders as the plain text it is and comes
+out a page of literal source that looks finished.
 
 ## Preparing the HTML yourself
 
@@ -66,6 +68,21 @@ screenshot of one.
 block that fragments across pages applies only to its first and last page, so every page in between
 prints hard against the paper edge. Reserve the zero-margin-plus-padded-wrapper pattern for
 full-bleed designs, and then use one wrapper per page.
+
+**Running headers and page numbers go in `@page` margin boxes.** They print inside the margin on
+every page, so nothing in the flow has to make room for them:
+
+```css
+@page { size: A4; margin: 20mm;
+  @top-right     { content: "ACME Ltd"; font: 9pt Helvetica; color: #666; }
+  @bottom-center { content: counter(page) " of " counter(pages); font: 9pt Helvetica; } }
+@page :first { @top-right { content: none; } @bottom-center { content: none; } }
+```
+
+`counter(pages)` resolves, `:first`/`:left`/`:right` select pages, and `content: url(…)` puts a logo
+up there. What does **not** work is a running section title — `string-set` with `content: string(…)`
+prints nothing. Verified on Chrome 151; `references/print-css.md` has a file that re-checks all of
+this in one render.
 
 Then render it:
 
@@ -130,18 +147,17 @@ Never delete a file somebody gave you. An HTML file they handed over stays exact
 
 Say so; do not work around it.
 
-- **CSS-generated running headers and footers.** Chrome's `--print-to-pdf` ignores `@page` margin
-  boxes such as `@top-center`, so a header defined there simply does not appear. Build it into the
-  page flow, or repeat a `position: fixed` element — and if you do that, reserve the room for it as
-  well, `@page` margin or `body` padding at least the header's own height, or it prints over the
-  first line of every page.
+- **A running section title in a margin box.** `string-set` and `content: string(…)` print nothing,
+  so a header that has to name the chapter it is on cannot come from CSS. Fixed text, page numbers
+  and images all work — see *Preparing the HTML yourself*.
 - **Anything to an existing PDF** — no merging, splitting, form filling, encryption or signing. This
   renders one document from one page and stops.
 - **Fetching a web page.** The input is a file on disk; a URL is refused. Do not save the page and
   render that instead — without its stylesheets, or without the person's session, it comes out as a
   wreck or as the sign-in screen, and it looks plausible enough that nobody checks.
 - **Converting Markdown — or DOCX, or anything else — into HTML.** This renders HTML; nothing here
-  turns a `.md` into one. Convert it yourself if you must, but then the HTML is yours: *Preparing
+  turns a `.md` into one, and the script refuses one rather than printing its source. Convert it
+  yourself if you must, but then the HTML is yours: *Preparing
   the HTML yourself* applies to it, and so does looking at the result, because converters quietly
   drop raw HTML blocks, `data:` images, table column alignment and the content of `<details>`, and
   the PDF comes out looking finished either way. Reach for `pandoc` first; failing that, `cmark-gfm`

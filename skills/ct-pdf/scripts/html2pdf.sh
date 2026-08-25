@@ -14,10 +14,12 @@
 #                      1500 automatically when the HTML links a remote resource
 #   -h, --help         show this help
 #
-# Input is a local HTML file — never a URL. Output defaults to the input basename
-# + .pdf. Page geometry (A4/Letter, margins) is controlled by @page CSS in the
-# HTML, not by this script; see the print CSS reference that ships with this
-# skill. Requires google-chrome-stable (no fallback) and poppler-utils.
+# Input is a local .html/.htm/.xhtml file — never a URL, and never a .md or a
+# .txt: Chrome picks its parser off the extension and would print those as the
+# plain text they are. Output defaults to the input basename + .pdf. Page
+# geometry (A4/Letter, margins) is controlled by @page CSS in the HTML, not by
+# this script; see the print CSS reference that ships with this skill. Requires
+# google-chrome-stable (no fallback) and poppler-utils.
 
 set -euo pipefail
 
@@ -45,7 +47,7 @@ Options:
                     applied at 1500 on its own when the HTML links one
   -h, --help        show this help
 
-Input is a local HTML file, never a URL.
+Input is a local .html/.htm/.xhtml file, never a URL and never a .md.
 Output defaults to <input basename>.pdf.
 Page geometry (size/margins) lives in @page CSS in the HTML, not here.
 EOF
@@ -94,6 +96,8 @@ input="${args[0]}"
   || fail "--dpi takes a positive resolution, e.g. 100 (got: $dpi)"
 [[ "$pages_cap" =~ ^[0-9]+$ ]] \
   || fail "--pages takes a number of pages, e.g. 4 (got: $pages_cap)"
+[ "$pages_cap" -eq 0 ] || [ "$preview" -eq 1 ] \
+  || fail "--pages caps the preview pages, so it needs --preview. Add -p, or drop --pages."
 [ -z "$timeout" ] || [[ "$timeout" =~ ^[0-9]+$ ]] \
   || fail "--timeout takes milliseconds, e.g. 4000 (got: $timeout)"
 
@@ -114,6 +118,18 @@ case "$input" in
   http://*|https://*) fail "input must be a local HTML file, not a URL: $input" ;;
 esac
 [ -f "$input" ] || fail "input not found: $input"
+
+# Chrome picks its parser off the extension, not the content — a .md, a .txt or
+# an extensionless file is rendered as the plain text it is, and the run still
+# exits 0. What comes out is a PDF of literal source that looks finished, which
+# is this skill's own worst case. So the extension is the check: sniffing the
+# bytes would pass a file full of HTML that Chrome is still going to print
+# verbatim. Nothing here converts anything into HTML.
+case "$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]')" in
+  *.html|*.htm|*.xhtml) ;;
+  *) fail "input must be a .html, .htm or .xhtml file: $input. Chrome picks its parser off the extension and prints anything else as plain text. If that file is already HTML, rename it; if it is not, convert it first — this renders HTML and nothing else." ;;
+esac
+
 input="$(realpath "$input")"
 target="file://$input"
 output="${args[1]:-$(strip_ext "$input").pdf}"
