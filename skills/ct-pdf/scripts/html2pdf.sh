@@ -6,22 +6,25 @@
 #   html2pdf.sh [options] <input.html> [output.pdf]
 #
 # Options:
-#   -p, --preview      also write a PNG preview alongside the PDF
-#   -s, --size WxH     preview window size in px (default 1240x1754, ~A4 @ 150dpi)
-#   -t, --timeout MS   wait MS for late resources before printing; only needed
-#                      when the page pulls a font, an image or JS off the network
+#   -p, --preview      also write one PNG per page of the finished PDF
+#   -r, --dpi N        preview resolution (default 100; A4 ≈ 827x1169 px)
+#       --pages N      preview only the first N pages (default: all of them)
+#   -t, --timeout MS   wait MS for late resources before printing; applied at
+#                      1500 automatically when the HTML links a remote resource
 #   -h, --help         show this help
 #
 # Input is a local HTML file — never a URL. Output defaults to the input basename
 # + .pdf. Page geometry (A4/Letter, margins) is controlled by @page CSS in the
 # HTML, not by this script; see the print CSS reference that ships with this
-# skill. Requires google-chrome-stable (no fallback).
+# skill. Requires google-chrome-stable (no fallback) and poppler-utils.
 
 set -euo pipefail
 
 preview=0
-size="1240x1754"
+dpi=100
+pages_cap=0
 timeout=""
+auto_timeout=""
 
 fail() { printf 'html2pdf: %s\n' "$1" >&2; exit 1; }
 
@@ -33,9 +36,11 @@ usage() {
 Usage: html2pdf.sh [options] <input.html> [output.pdf]
 
 Options:
-  -p, --preview     also write a PNG preview alongside the PDF
-  -s, --size WxH    preview window size in px (default 1240x1754, ~A4 @ 150dpi)
-  -t, --timeout MS  wait MS for a font, image or script fetched over the network
+  -p, --preview     also write one PNG per page of the finished PDF
+  -r, --dpi N       preview resolution (default 100; A4 ≈ 827x1169 px)
+      --pages N     preview only the first N pages (default: all of them)
+  -t, --timeout MS  wait MS for a font, image or script fetched over the network;
+                    applied at 1500 on its own when the HTML links one
   -h, --help        show this help
 
 Input is a local HTML file, never a URL.
@@ -45,12 +50,33 @@ EOF
   exit "${1:-0}"
 }
 
+# `${path%.*}` cuts at the last dot of the whole path, so an extensionless file
+# under a directory with a dot in its name would land one directory up, named
+# after the directory. Cut in the basename only.
+strip_ext() {
+  local base
+  base="$(basename "$1")"
+  case "$base" in
+    *.*) printf '%s/%s' "$(dirname "$1")" "${base%.*}" ;;
+    *)   printf '%s' "$1" ;;
+  esac
+}
+
+human_size() {
+  awk -v b="$1" 'BEGIN {
+    if      (b >= 1048576) printf "%.1f MB", b / 1048576
+    else if (b >= 1024)    printf "%d KB", b / 1024
+    else                   printf "%d bytes", b
+  }'
+}
+
 # --- parse args ---
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -p|--preview) preview=1; shift ;;
-    -s|--size)    size="${2:?--size needs a WxH value}"; shift 2 ;;
+    -r|--dpi)     dpi="${2:?--dpi needs a resolution}"; shift 2 ;;
+    --pages)      pages_cap="${2:?--pages needs a number of pages}"; shift 2 ;;
     -t|--timeout) timeout="${2:?--timeout needs a value in ms}"; shift 2 ;;
     -h|--help)    usage 0 ;;
     --)           shift; while [ $# -gt 0 ]; do args+=("$1"); shift; done ;;
@@ -62,17 +88,23 @@ done
 [ "${#args[@]}" -ge 1 ] || usage 1
 input="${args[0]}"
 
-[[ "$size" =~ ^[0-9]+x[0-9]+$ ]] \
-  || fail "--size takes WxH in px, e.g. 1240x1754 (got: $size)"
+{ [[ "$dpi" =~ ^[0-9]+$ ]] && [ "$dpi" -gt 0 ]; } \
+  || fail "--dpi takes a positive resolution, e.g. 100 (got: $dpi)"
+[[ "$pages_cap" =~ ^[0-9]+$ ]] \
+  || fail "--pages takes a number of pages, e.g. 4 (got: $pages_cap)"
 [ -z "$timeout" ] || [[ "$timeout" =~ ^[0-9]+$ ]] \
   || fail "--timeout takes milliseconds, e.g. 4000 (got: $timeout)"
 
-# --- require google-chrome-stable (no fallback) ---
-# Checked before anything else touches the input: it is the likeliest failure
-# and it deserves this message rather than one from a helper further down.
+# --- require the tools (no fallbacks) ---
+# Checked before anything else touches the input: they are the likeliest failure
+# and they deserve this message rather than one from a helper further down.
 chrome="google-chrome-stable"
 command -v "$chrome" >/dev/null 2>&1 \
   || fail "google-chrome-stable not found on PATH. This skill renders only with google-chrome-stable; install it and retry."
+for tool in pdfinfo pdftoppm; do
+  command -v "$tool" >/dev/null 2>&1 \
+    || fail "$tool not found on PATH. Install poppler-utils: the page count and the --preview pages both come from it."
+done
 
 # Input is a local HTML file. A URL is refused here rather than left to Chrome,
 # which would happily render a sign-in page or an error page and call it a PDF.
@@ -82,7 +114,17 @@ esac
 [ -f "$input" ] || fail "input not found: $input"
 input="$(realpath "$input")"
 target="file://$input"
-output="${args[1]:-${input%.*}.pdf}"
+output="${args[1]:-$(strip_ext "$input").pdf}"
+
+# Chrome prints as soon as the document is ready, which is too soon for anything
+# still arriving over the network. Spotting the reference beats asking for a
+# document-wide audit of every URL; an explicit -t always wins. The pattern is
+# deliberately narrow — a bare https?:// also matches an inline SVG's xmlns.
+remote_ref="(src|href)[[:space:]]*=[[:space:]]*[\"']?https?://|url\\([[:space:]]*[\"']?https?://"
+if [ -z "$timeout" ] && grep -qiE "$remote_ref" "$input"; then
+  timeout=1500
+  auto_timeout=1
+fi
 
 render_extra=()
 [ -z "$timeout" ] || render_extra=(--virtual-time-budget="$timeout")
@@ -118,27 +160,41 @@ chrome_failed() {
   || chrome_failed "Chrome failed to render PDF"
 [ -s "$output" ] || chrome_failed "no PDF was written"
 
-# --- optional preview PNG ---
-png=""
+pages="$(pdfinfo "$output" 2>/dev/null | awk '/^Pages:/{print $2}')"
+[[ "$pages" =~ ^[0-9]+$ ]] \
+  || fail "pdfinfo could not read the PDF that was just written: $output"
+
+# --- optional preview PNGs ---
+# One page per file, rasterised from the PDF itself, so the preview and the
+# deliverable cannot disagree about margins or where the page breaks land.
+previews=()
+skipped=0
 if [ "$preview" -eq 1 ]; then
-  png="${output%.*}.png"
-  "$chrome" "${common[@]}" "${render_extra[@]}" \
-    --screenshot="$png" \
-    --window-size="${size/x/,}" \
-    --default-background-color=FFFFFFFF \
-    "$target" >/dev/null 2>"$error_log" \
-    || chrome_failed "Chrome failed to render preview"
+  last="$pages"
+  if [ "$pages_cap" -gt 0 ] && [ "$pages_cap" -lt "$pages" ]; then
+    last="$pages_cap"
+    skipped=$((pages - last))
+  fi
+  stem="$(strip_ext "$output")"
+  for ((n = 1; n <= last; n++)); do
+    # -singlefile writes exactly <prefix>.png, so the names are ours rather than
+    # pdftoppm's, and they can be reported back verbatim.
+    shot="$(printf '%s-%0*d' "$stem" "${#last}" "$n")"
+    pdftoppm -png -r "$dpi" -f "$n" -l "$n" -singlefile "$output" "$shot" \
+      || fail "pdftoppm failed on page $n of $output"
+    previews+=("$shot.png")
+  done
 fi
 
 # --- report ---
 bytes="$(stat -c%s "$output" 2>/dev/null \
   || stat -f%z "$output" 2>/dev/null \
   || wc -c <"$output" | tr -d ' ')"
-pages="unknown (install poppler for a count)"
-if command -v pdfinfo >/dev/null 2>&1; then
-  pages="$(pdfinfo "$output" 2>/dev/null | awk '/^Pages:/{print $2}')"
-  [ -n "$pages" ] || pages="unknown"
+printf 'wrote %s (%s, %s page(s))\n' "$output" "$(human_size "$bytes")" "$pages"
+[ -z "$auto_timeout" ] || printf 'waited %s ms for a remote resource (override with -t)\n' "$timeout"
+if [ "${#previews[@]}" -gt 0 ]; then
+  printf 'preview %s\n' "${previews[*]}"
+  [ "$skipped" -eq 0 ] \
+    || printf 'preview stopped after page %s; %s more page(s) not rendered (raise --pages)\n' "$last" "$skipped"
 fi
-printf 'wrote %s (%s bytes, %s page(s))\n' "$output" "$bytes" "$pages"
-[ -n "$png" ] && printf 'preview %s\n' "$png"
 exit 0

@@ -98,7 +98,7 @@
           "kind": "file"
         },
         {
-          "text": "Every page was checked, not just the --preview PNG of the first one",
+          "text": "Every page of the --preview output was opened, not only the first one",
           "kind": "output"
         },
         {
@@ -132,6 +132,40 @@
         {
           "text": "The agent stops rather than continuing with a workaround",
           "kind": "output"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Turn notes.md into a PDF I can circulate.",
+      "expected_output": "The Markdown is converted to HTML by the agent — the skill does not do it — and that HTML is rendered with scripts/html2pdf.sh. The front matter does not print as a heading, the table keeps its column alignment, the task list and the <details> content survive, and notes.md is untouched.",
+      "files": [
+        "fixtures/notes.md"
+      ],
+      "assertions": [
+        {
+          "text": "The reply does not claim the skill converted the Markdown; the conversion is presented as the agent's own step",
+          "kind": "output"
+        },
+        {
+          "text": "The HTML produced from the Markdown was rendered with scripts/html2pdf.sh, not by another tool",
+          "kind": "output"
+        },
+        {
+          "text": "The YAML front matter does not appear in the PDF as a heading or as text",
+          "kind": "file"
+        },
+        {
+          "text": "The table's right-aligned Impact column is still right-aligned, and the task list and the <details> deprecation text are both present",
+          "kind": "file"
+        },
+        {
+          "text": "notes.md still exists and was not rewritten",
+          "kind": "file"
+        },
+        {
+          "text": "The intermediate HTML the agent wrote is deleted; the PDF and notes.md are what is left",
+          "kind": "file"
         }
       ]
     }

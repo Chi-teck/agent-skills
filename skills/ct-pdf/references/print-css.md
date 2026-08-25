@@ -16,6 +16,8 @@ SKILL.md.
 - `margin` here is the *printable margin*. Chrome's `--print-to-pdf` ignores `@page` margin
   **boxes** (e.g. `@top-center { content: ... }`), so do not rely on CSS-generated running
   headers/footers — build them into the page flow instead, or repeat a `position: fixed` element.
+  A fixed element is painted over the page, not inside the margin: reserve its height in the `@page`
+  margin (or as `body` padding) or it lands on top of the first line of every page.
 
 ### Two margin strategies
 
@@ -82,9 +84,10 @@ tr    { break-inside: avoid; }          /* don't split a row across pages */
   ```css
   @font-face { font-family: "Inter"; src: url("file:///abs/path/Inter.woff2"); }
   ```
-- Fonts fetched over the network may not finish loading before Chrome prints. If a remote font is
-  unavoidable, give the page time: `html2pdf.sh -t 2000` (milliseconds), which passes
-  `--virtual-time-budget` through to Chrome.
+- Fonts fetched over the network may not finish loading before Chrome prints. `html2pdf.sh` gives
+  the page 1500 ms on its own whenever it finds a remote `src`, `href` or `url()` in the HTML, and
+  reports that it did. Raise it with `-t 4000` (milliseconds, passed to Chrome as
+  `--virtual-time-budget`) if a font still misses the render.
 
 ## Images
 
@@ -93,19 +96,20 @@ tr    { break-inside: avoid; }          /* don't split a row across pages */
 - `background-image` obeys `print-color-adjust: exact` (see above).
 - For crisp logos prefer SVG or a `data:` URI over a linked PNG.
 
-## Preview PNG sizing
+## Preview resolution
 
-A4 is 210×297mm. Pixel dimensions depend on DPI:
+`--preview` rasterises the finished PDF with `pdftoppm`, one PNG per page, so it shows the real
+paginated document. `-r` sets the resolution; A4 is 210×297mm, so:
 
 | DPI | A4 px (WxH) |
 |-----|-------------|
-| 96  | 794 × 1123  |
+| 72  | 595 × 842   |
+| 100 | 827 × 1169  |
 | 150 | 1240 × 1754 |
 | 300 | 2480 × 3508 |
 
-The `--preview` flag of `html2pdf.sh` defaults to 1240×1754 (150 DPI). Override with
-`--size 794x1123` for a lighter preview. Note that the preview screenshot is a viewport capture, not
-a paginated render — it shows the first page's layout, not where page breaks land.
+The default is 100, which is legible without being large. Go up to 150 to read small print, down to
+72 when you only need the layout. `--pages N` stops after the first N pages of a long document.
 
 ## Chrome flags reference
 
@@ -119,10 +123,17 @@ The script sets these for you; the table is here for when you need to know what 
 | `--no-pdf-header-footer` | drop Chrome's default date/URL/page-number chrome. |
 | `--user-data-dir=DIR` | isolated profile; avoids "profile in use" lock when a Chrome window is open. |
 | `--disable-gpu` | avoid GPU init issues in headless. Harmless. |
-| `--virtual-time-budget=MS` | wait MS for async resources (web fonts, late images, JS) before capturing. `html2pdf.sh -t MS`; not passed at all unless you ask for it. |
-| `--screenshot=FILE` + `--window-size=W,H` | render a PNG (note: comma, not `x`). `html2pdf.sh --preview`, sized with `--size WxH`. |
-| `--default-background-color=FFFFFFFF` | force white screenshot background (otherwise transparent). |
+| `--virtual-time-budget=MS` | wait MS for async resources (web fonts, late images, JS) before capturing. `html2pdf.sh -t MS`, or 1500 on its own when the HTML links something remote. |
 | `--no-sandbox` | only if the sandbox refuses to start (e.g. some containers). Avoid otherwise. |
+
+Chrome's `--screenshot` is deliberately not used. It captures continuous media — no `@page`, no
+margins, no pagination — so it disagrees with the PDF about the two things worth checking. The
+preview comes from poppler instead:
+
+| Command | Purpose |
+|---------|---------|
+| `pdfinfo FILE` | page count, page size, `Tagged:`. `html2pdf.sh` reports the count. |
+| `pdftoppm -png -r DPI -f N -l N -singlefile FILE PREFIX` | rasterise page N to `PREFIX.png`. `html2pdf.sh --preview` does this per page. |
 
 ## Common failure modes
 

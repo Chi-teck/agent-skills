@@ -22,11 +22,11 @@ point `-C` at that directory instead.
 ### [`ct-pdf`](skills/ct-pdf)
 
 Render a PDF locally with headless Chrome — from a local HTML file, or from a description, in which
-case the document is written first. `--preview` writes a PNG so the result can be checked; page
-size, margins, breaks and repeating table headers come from `@page` and print CSS, and the rules for
-those ship with the skill.
+case the document is written first. `--preview` rasterises the finished PDF to one PNG per page, so
+the result can be checked as it will actually print; page size, margins, breaks and repeating table
+headers come from `@page` and print CSS, and the rules for those ship with the skill.
 
-*Requires Bash and google-chrome-stable.*
+*Requires Bash, google-chrome-stable and poppler-utils.*
 
 ### [`ct-xlsx`](skills/ct-xlsx)
 
