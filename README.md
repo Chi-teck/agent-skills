@@ -4,9 +4,9 @@ A collection of skills in the [Agent Skills](https://agentskills.io) format.
 
 ## Installation
 
-The skills are agent-agnostic and work with any client that supports the format. Most
-agents discover them in `.agents/skills`, so a single skill can be installed without
-cloning the repository:
+The skills are agent-agnostic and work with any client that supports the format. Most agents
+discover them in `.agents/skills`, so a single skill can be installed without cloning the
+repository:
 
 ```bash
 mkdir -p .agents/skills \
@@ -14,26 +14,25 @@ mkdir -p .agents/skills \
   | tar -xz -C .agents/skills --strip-components=2 agent-skills-1.x/skills/<skill-name>
 ```
 
-Replace `<skill-name>` with the skill you want. If your agent reads skills from another
-location, point `-C` at that directory instead.
+Replace `<skill-name>` with the skill you want. If your agent reads skills from another location,
+point `-C` at that directory instead.
 
 ## Skills
 
 ### [`ct-pdf`](skills/ct-pdf)
 
-Render a PDF locally with headless Chrome — from a local HTML file, or from a
-description the document is written for first. `--preview` writes a PNG to check
-the result against; page size, margins, breaks and repeating table headers come
-from `@page` and print CSS, and the rules for those ship with the skill.
+Render a PDF locally with headless Chrome — from a local HTML file, or from a description, in which
+case the document is written first. `--preview` writes a PNG so the result can be checked; page
+size, margins, breaks and repeating table headers come from `@page` and print CSS, and the rules for
+those ship with the skill.
 
 *Requires Bash and google-chrome-stable.*
 
 ### [`ct-xlsx`](skills/ct-xlsx)
 
-Read, create and update Excel workbooks (`.xlsx`, `.xlsm`) and CSV with openpyxl.
-Sniffs semicolon delimiters, decodes legacy encodings on request
-(`--encoding cp1251`), and turns decimal commas into real numbers. ISO dates by
-default; `$`, `€`, `₽` and raw Excel formats per column.
+Read, create and update Excel workbooks (`.xlsx`, `.xlsm`) and CSV with openpyxl. Sniffs semicolon
+delimiters, decodes legacy encodings on request (`--encoding cp1251`), and turns decimal commas into
+real numbers. ISO dates by default; `$`, `€`, `₽` and raw Excel formats per column.
 
 *Requires Bash and Python 3.11+.*
 
