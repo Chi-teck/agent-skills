@@ -6,7 +6,8 @@
 #   html2pdf.sh [options] <input.html> [output.pdf]
 #
 # Options:
-#   -p, --preview      also write one PNG per page of the finished PDF
+#   -p, --preview      rasterise the finished PDF, one PNG per page, into the
+#                      directory <output>-preview/ as page-1.png, page-2.png, …
 #   -r, --dpi N        preview resolution (default 100; A4 ≈ 827x1169 px)
 #       --pages N      preview only the first N pages (default: all of them)
 #   -t, --timeout MS   wait MS for late resources before printing; applied at
@@ -36,7 +37,8 @@ usage() {
 Usage: html2pdf.sh [options] <input.html> [output.pdf]
 
 Options:
-  -p, --preview     also write one PNG per page of the finished PDF
+  -p, --preview     one PNG per page of the finished PDF, written to the
+                    directory <output>-preview/ as page-1.png, page-2.png, …
   -r, --dpi N       preview resolution (default 100; A4 ≈ 827x1169 px)
       --pages N     preview only the first N pages (default: all of them)
   -t, --timeout MS  wait MS for a font, image or script fetched over the network;
@@ -119,8 +121,13 @@ output="${args[1]:-$(strip_ext "$input").pdf}"
 # Chrome prints as soon as the document is ready, which is too soon for anything
 # still arriving over the network. Spotting the reference beats asking for a
 # document-wide audit of every URL; an explicit -t always wins. The pattern is
-# deliberately narrow — a bare https?:// also matches an inline SVG's xmlns.
-remote_ref="(src|href)[[:space:]]*=[[:space:]]*[\"']?https?://|url\\([[:space:]]*[\"']?https?://"
+# deliberately narrow: only the forms that actually fetch something. A plain
+# <a href="https://…"> fetches nothing and must not trigger the wait, and a bare
+# https?:// would also match an inline SVG's xmlns.
+remote_ref="(src|srcset)[[:space:]]*=[[:space:]]*[\"']?https?://"
+remote_ref+="|<link[^>]*[[:space:]]href[[:space:]]*=[[:space:]]*[\"']?https?://"
+remote_ref+="|url\\([[:space:]]*[\"']?https?://"
+remote_ref+="|@import[[:space:]]+[\"']https?://"
 if [ -z "$timeout" ] && grep -qiE "$remote_ref" "$input"; then
   timeout=1500
   auto_timeout=1
@@ -175,11 +182,18 @@ if [ "$preview" -eq 1 ]; then
     last="$pages_cap"
     skipped=$((pages - last))
   fi
-  stem="$(strip_ext "$output")"
+  # A directory of the pages' own, next to the PDF: nothing of the person's can
+  # be overwritten and cleaning up afterwards is one directory. Pages left by an
+  # earlier, longer run go first — the zero padding is as wide as the page count,
+  # so 12 pages leave page-01…page-12 and a later 9-page run writes page-1…page-9
+  # beside them, and the leftovers look like part of this render.
+  preview_dir="$(strip_ext "$output")-preview"
+  mkdir -p "$preview_dir" || fail "cannot create preview directory: $preview_dir"
+  rm -f "$preview_dir"/page-[0-9]*.png
   for ((n = 1; n <= last; n++)); do
     # -singlefile writes exactly <prefix>.png, so the names are ours rather than
     # pdftoppm's, and they can be reported back verbatim.
-    shot="$(printf '%s-%0*d' "$stem" "${#last}" "$n")"
+    shot="$(printf '%s/page-%0*d' "$preview_dir" "${#last}" "$n")"
     pdftoppm -png -r "$dpi" -f "$n" -l "$n" -singlefile "$output" "$shot" \
       || fail "pdftoppm failed on page $n of $output"
     previews+=("$shot.png")
@@ -193,7 +207,8 @@ bytes="$(stat -c%s "$output" 2>/dev/null \
 printf 'wrote %s (%s, %s page(s))\n' "$output" "$(human_size "$bytes")" "$pages"
 [ -z "$auto_timeout" ] || printf 'waited %s ms for a remote resource (override with -t)\n' "$timeout"
 if [ "${#previews[@]}" -gt 0 ]; then
-  printf 'preview %s\n' "${previews[*]}"
+  # One per line: a path with a space in it stays one path.
+  printf 'preview %s\n' "${previews[@]}"
   [ "$skipped" -eq 0 ] \
     || printf 'preview stopped after page %s; %s more page(s) not rendered (raise --pages)\n' "$last" "$skipped"
 fi

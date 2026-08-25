@@ -24,7 +24,8 @@ point `-C` at that directory instead.
 Render a PDF locally with headless Chrome — from a local HTML file, or from a description, in which
 case the document is written first. `--preview` rasterises the finished PDF to one PNG per page, so
 the result can be checked as it will actually print; page size, margins, breaks and repeating table
-headers come from `@page` and print CSS, and the rules for those ship with the skill.
+headers come from `@page` and print CSS, and both the rules for those and a base stylesheet to start
+from ship with the skill.
 
 *Requires Bash, google-chrome-stable and poppler-utils.*
 

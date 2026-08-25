@@ -22,14 +22,15 @@ skills.
 
 | Flag                 | What it does                                                          |
 |----------------------|-----------------------------------------------------------------------|
-| `-p`, `--preview`    | also write one PNG per page of the finished PDF                       |
+| `-p`, `--preview`    | one PNG per page of the finished PDF, in `<output>-preview/`          |
 | `-r`, `--dpi N`      | preview resolution (default `100`, which puts A4 at 827×1169 px)      |
-| `--pages N`          | preview only the first N pages, for a document too long to open whole |
+| `--pages N`          | rasterise only the first N pages, when only the opening pages matter  |
 | `-t`, `--timeout MS` | wait MS for a font, image or script off the network                   |
 | `-h`, `--help`       | the same table, from the script                                       |
 
-You rarely need `-t`: the script spots a remote `src`, `href` or `url()` in the HTML and waits 1500
-ms on its own, saying so when it does. Pass it when that is not enough.
+You rarely need `-t`: the script spots HTML that fetches something remote — `src=`, `srcset=`,
+`<link href=`, `url(`, `@import` — and waits 1500 ms on its own, saying so when it does. Pass it
+when that is not enough.
 
 Omit the output path and the PDF is named after the input. Either way the script prints where it
 landed, how large it is and how many pages it came to.
@@ -43,16 +44,23 @@ see *What it cannot do*.
 Only when there is no HTML file to start from. One somebody handed you is rendered as is, not
 rewritten and not tidied.
 
-**Read `references/print-css.md` before writing anything.** The print rules live there — colour
-adjustment so backgrounds print at all, page breaks, repeating table headers, fonts, images,
-landscape — and they are the difference between a document and a screenshot of one.
+**Start from `assets/document.css`.** It is the part that is identical in every document — page
+geometry, colour adjustment so backgrounds print at all, heading breaks, repeating table headers,
+wrapping code, table sizing — already written and already rendered. Do not re-derive it.
 
-Write a single self-contained HTML file with one `<style>` block, and start it with the page
-geometry:
+Write a single self-contained HTML file: copy that stylesheet into its one `<style>` block and
+override underneath. Do not `<link>` to it, or the HTML stops rendering the day it is moved off this
+machine. For an invoice, a certificate or anything with a bespoke layout, take its first three
+blocks — geometry, colour, breaks — and write the rest yourself, starting with:
 
 ```css
 @page { size: A4; margin: 18mm; }
 ```
+
+**Read `references/print-css.md` when the stylesheet is not enough** — fonts, images, full-bleed
+layouts, content wider than the page, landscape, and the failure modes with their one-line fixes.
+It is why each of those rules is there, and it is the difference between a document and a
+screenshot of one.
 
 **Let `@page` own the page margins.** Never emulate them with padding on a wrapper div: padding on a
 block that fragments across pages applies only to its first and last page, so every page in between
@@ -69,24 +77,32 @@ What comes out is tagged, and an `<a href>` stays clickable in it — so write r
 than flattening a link to the text of its URL.
 
 **If you can look at images, check the result.** Render with `--preview` instead: the script
-rasterises the finished PDF, one PNG per page, so what you are looking at *is* the document — its
-real margins, its real page breaks. It prints the paths; open every one of them. Content fits the
-page count you intended, nothing overflows or clips, coloured backgrounds are actually there, and
-above all the inner pages kept their top and bottom margins. Fix and re-render; three passes is
-plenty, and if it is still wrong after that, say what is wrong rather than shipping it quietly.
+rasterises the finished PDF into `<output>-preview/`, one PNG per page, so what you are looking at
+*is* the document — its real margins, its real page breaks. It prints one path per line.
 
-On something long, cap it — `--pages 3` — instead of opening twenty images. The script says how many
-pages it left out; say so too if you only checked the first few.
+Up to four pages, open all of them. Longer, open three — the first page, one from the middle, the
+last — and say in your reply which ones. The failure worth catching inside a document is a page that
+lost its top and bottom margins, and any inner page shows that; twenty image reads buy nothing the
+third one did not. Rasterising every page costs disk rather than attention, so let it: `--pages N`
+is for when only the opening matters, and it stops early, so the last page is not there to look at.
+
+What you are checking: content fits the page count you intended, nothing overflows or clips,
+coloured backgrounds are actually there, and the inner pages kept their margins. Fix and re-render;
+three passes is plenty, and if it is still wrong after that, say what is wrong rather than shipping
+it quietly.
 
 **If you cannot, skip `--preview`** — a PNG nobody looks at is one more file to delete — and say in
 your reply that the document was not checked visually. The page count is still worth quoting: it is
 the one thing you can verify blind, and a two-page invoice that should have been one page is usually
 the tell.
 
-**On an invoice, a quote or a receipt, the arithmetic is yours.** Compute every line total, the
-subtotal, the tax and the grand total, and check they add up. Do not approximate and do not carry a
-number over from the request without re-deriving it — a document that is beautiful and wrong is the
-worst thing this skill can produce, because it looks finished.
+**Wherever the numbers relate to each other, the arithmetic is yours** — an invoice, a quote or a
+receipt most obviously, but equally any table with a total row, any percentage and any figure that
+appears twice. Compute every line total, the subtotal, the tax and the grand total, and check they
+add up. Do not approximate and do not carry a number over from the request without re-deriving it.
+If one you were given does not add up, say so in your reply: do not silently correct it and do not
+silently reproduce it. A document that is beautiful and wrong is the worst thing this skill can
+produce, because it looks finished.
 
 ## Output
 
@@ -100,14 +116,15 @@ Wrote invoice-2026-08.pdf (2 pages). Invoice for August, three line items, £4,1
 
 ## Clean up
 
-Delete the intermediate files this skill made and keep the PDF. Do it last, so the PNGs are still on
-disk while you are checking them.
+Delete the intermediate files this skill made and keep the PDF. Do it last, so the preview pages are
+still on disk while you are checking them.
 
-- The `--preview` PNGs, if you made any — `invoice-1.png`, `invoice-2.png`, one per page. They are
-  always yours, including any left over from an earlier pass that ran longer.
-- The HTML **only if you wrote it**, i.e. the input was a description.
+- The `--preview` directory, if you made one — `invoice-preview/`, pages and all. It is always
+  yours, and it is one `rm -r`.
+- The HTML **if you wrote it** — whether you wrote it from a description, converted it from
+  Markdown, or generated it any other way. What it came from does not matter; that you made it does.
 
-Never delete an input somebody gave you. An HTML file they handed over stays exactly where it was.
+Never delete a file somebody gave you. An HTML file they handed over stays exactly where it was.
 
 ## What it cannot do
 
@@ -127,7 +144,11 @@ Say so; do not work around it.
   turns a `.md` into one. Convert it yourself if you must, but then the HTML is yours: *Preparing
   the HTML yourself* applies to it, and so does looking at the result, because converters quietly
   drop raw HTML blocks, `data:` images, table column alignment and the content of `<details>`, and
-  the PDF comes out looking finished either way. Leave the source file alone.
+  the PDF comes out looking finished either way. Reach for `pandoc` first; failing that, `cmark-gfm`
+  needs every extension spelled out — `-e table -e footnotes -e strikethrough -e autolink --unsafe`,
+  and without `--unsafe` each raw HTML block becomes a comment — and it still renders YAML front
+  matter as a heading and `> [!NOTE]` as literal text. Patch those in the HTML, not in the source:
+  leave the source file alone.
 - **Rendering without google-chrome-stable or poppler-utils.** There is no second renderer here by
   design, and the page count and the preview pages both come from poppler.
 
