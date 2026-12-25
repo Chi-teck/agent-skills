@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """xlsx.py — read, create and update .xlsx workbooks.
 
-Runs under the skill's own virtualenv (scripts/xlsx, scripts/setup.sh) so every
-host runs the same pinned openpyxl rather than whatever it happens to have.
+Runs on python3 and its openpyxl; with none there is nothing to fall back on.
 Written for Python 3.11, the oldest version still worth supporting.
 
 Every subcommand either succeeds or exits non-zero with a single line on stderr
@@ -11,9 +10,10 @@ a stack trace is not something to paste into a reply. Pass --traceback to get
 the full trace when you are debugging this script itself. Nothing here falls
 back quietly: a workbook this cannot read is reported, never guessed at.
 
-Formatting is locale-neutral by default: ISO dates, and named currency
-formats for $, € and ₽ that a column has to ask for. CSV reading sniffs the
-delimiter but only ever decodes utf-8 — anything else has to say so with
+Dates come out in ISO form and a total row is labelled `Total`, or as
+31.08.2026 and `Итого` on a sheet whose headers are in Cyrillic. Currency
+formats for $, € and ₽ are there for a column to ask for. CSV reading sniffs
+the delimiter but only ever decodes utf-8 — anything else has to say so with
 --encoding. All of it is overridable per column or per call; see SKILL.md.
 """
 
@@ -26,16 +26,28 @@ import io
 import json
 import re
 import sys
+import textwrap
 import zipfile
+from copy import copy
 from pathlib import Path
-
-from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter, range_boundaries
 
 PROG = "xlsx"
 
-# ISO dates and a space before the currency sign. A column may also carry a raw
+try:
+    from openpyxl import Workbook, load_workbook
+    from openpyxl.formatting.formatting import ConditionalFormattingList
+    from openpyxl.formula import Tokenizer
+    from openpyxl.formula.translate import Translator
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter, range_boundaries
+except ImportError as e:
+    sys.exit(
+        f"{PROG}: python3 cannot import openpyxl ({e}). It has to be installed on this "
+        "machine first, for example as the system package python3-openpyxl."
+    )
+
+# ISO dates and a space before the currency sign; CYRILLIC_FORMATS below
+# replaces the dates on a sheet in a Cyrillic script. A column may also carry a raw
 # Excel format string, which passes through untouched — `coerce` reads the type
 # it implies off the format itself, so "DD.MM.YYYY" still stores a real date.
 NUMBER_FORMATS = {
@@ -51,6 +63,7 @@ NUMBER_FORMATS = {
     "datetime": "YYYY-MM-DD HH:MM",
     "time": "HH:MM",
 }
+CYRILLIC_FORMATS = {"date": "DD.MM.YYYY", "datetime": "DD.MM.YYYY HH:MM"}
 DATE_FORMATS = {"date", "datetime", "time"}
 NUMERIC_FORMATS = {"int", "float", "money", "rub", "usd", "eur", "percent"}
 
@@ -66,10 +79,20 @@ KIND_TO_FORMAT = {
 }
 
 CELL_RE = re.compile(r"^[A-Za-z]{1,3}[1-9][0-9]*$")
+DOTTED_DATE_RE = re.compile(r"^(\d\d)\.(\d\d)\.(\d{4})(?=$|[ T])")
+# What a person puts around the digits: spaces of any kind, a currency sign.
+NUMBER_NOISE_RE = re.compile(r"[\s$€₽]|руб\.?")
+TOTAL_RE = re.compile(r"\s*(grand )?total|\s*(итог|всего)", re.I)
+# "1 234,50" and the like: text that was meant as a number.
+NUMBER_TEXT_RE = re.compile(r"^[-\u2212]?\d[\d\s]*([.,]\d+)?\s*[$€₽%]?$")
 # Excel's own restrictions. openpyxl only warns about the length and writes the
 # file anyway, which Excel then refuses to open — so check before assigning.
 INVALID_SHEET_CHARS = set(r"\/?*[]:")
 MAX_SHEET_NAME = 31
+MAX_WIDTH = 50
+
+# `write` prints a table of up to this many rows back in full.
+SHORT_TABLE = 20
 
 # Tried in order, and deliberately short. Legacy single-byte encodings decode
 # almost any byte sequence without raising, so adding one here would not detect
@@ -107,9 +130,9 @@ def load_json(path_str: str, what: str):
     line and column matter — they are what lets the caller fix it in one edit
     instead of regenerating the file and hoping.
     """
-    path = Path(path_str)
+    path = Path("stdin" if path_str == "-" else path_str)
     try:
-        text = path.read_text(encoding="utf-8")
+        text = sys.stdin.read() if path_str == "-" else path.read_text(encoding="utf-8")
     except FileNotFoundError:
         die(f"no such file: {path}")
     except IsADirectoryError:
@@ -380,7 +403,6 @@ def info_workbook(
     sheet: "str | None" = None,
     max_cols: int = 25,
     cell_width: int = 40,
-    sample: int = 200,
 ) -> None:
     check_workbook(path)
     wbf, wbv = open_pair(path)
@@ -436,7 +458,7 @@ def info_workbook(
 
         # Formulas and whether anything cached their results.
         formulas = uncached = 0
-        for row in wsf.iter_rows(max_row=min(rows_n, sample + 5)):
+        for row in wsf.iter_rows():
             for c in row:
                 if isinstance(c.value, str) and c.value.startswith("="):
                     formulas += 1
@@ -469,7 +491,7 @@ def info_workbook(
             print("  (empty sheet)")
             continue
 
-        grid = read_grid(wsf, wsv, max_row=min(rows_n, sample), max_col=shown_cols)
+        grid = read_grid(wsf, wsv, max_row=rows_n, max_col=shown_cols)
         header_row = guess_header(grid)
         if header_row is not None:
             labels = " | ".join(fmt_value(c) for c in grid[header_row])
@@ -482,26 +504,18 @@ def info_workbook(
             print("                   rows included. Check the preview yourself.")
         body = grid[(header_row + 1):] if header_row is not None else grid
         if body:
-            # The types below come off a sample, and `259 rows` three lines up
-            # reads as though they covered all of it. A column that turns to
-            # text at row 203 is exactly what this bound hides.
-            scanned = min(rows_n, sample)
-            print(
-                "  columns        :"
-                + (f" (typed from the first {scanned} of {rows_n} rows)" if scanned < rows_n else "")
-            )
+            print("  columns        :")
             for ci in range(shown_cols):
                 col = [r[ci] for r in body if ci < len(r)]
                 kinds: "dict[str, int]" = {}
                 for v in col:
-                    kinds[cell_type(v)] = kinds.get(cell_type(v), 0) + 1
+                    # A money column with two round amounts and one with kopeks
+                    # is one column, not a majority vote between two types.
+                    k = "number" if cell_type(v) in ("int", "float") else cell_type(v)
+                    kinds[k] = kinds.get(k, 0) + 1
                 kinds.pop("empty", None)
                 if not kinds:
                     kind = "empty"
-                elif kinds.keys() <= {"int", "float"}:
-                    # A money column with two round amounts and one with kopeks
-                    # is one column, not a majority vote between two types.
-                    kind = "number"
                 elif len(kinds) > 1:
                     kind = "mixed:" + "/".join(sorted(kinds, key=lambda k: -kinds[k]))
                 else:
@@ -512,6 +526,8 @@ def info_workbook(
                     f"    {get_column_letter(ci + 1):<3} {label[:22]:<22} "
                     f"{kind:<9} {', '.join(examples)[:48]}"
                 )
+        for note in number_texts(grid[header_row:], header_row) if header_row is not None else []:
+            print(f"  note           : {note}")
         print()
         print(f"  first {min(preview, len(grid))} rows:")
         for line in as_markdown(grid[:preview], cell_width).splitlines():
@@ -530,6 +546,28 @@ def read_grid(wsf, wsv, max_row: int, max_col: int, min_row: int = 1, min_col: i
             row.append(v)
         grid.append(row)
     return grid
+
+
+def number_texts(rows: list, top: int = 0) -> "list[str]":
+    """The columns of numbers in which some cells are text, such as "1 234,50".
+
+    `rows` starts with the header, which sits in row `top` + 1 of the sheet. Such
+    a cell looks right in Excel and is skipped by every SUM and by most scripts,
+    so a total over the column comes out short with nothing to show for it.
+    """
+    notes = []
+    for ci in range(len(rows[0]) if rows else 0):
+        col = [(i, r[ci]) for i, r in enumerate(rows[1:], start=top + 2) if r[ci] is not None]
+        numbers = sum(isinstance(v, (int, float)) and not isinstance(v, bool) for _, v in col)
+        texts = [(i, v) for i, v in col if isinstance(v, str) and NUMBER_TEXT_RE.match(v.strip())]
+        if texts and numbers > len(texts):
+            i, v = texts[0]
+            notes.append(
+                f"column {get_column_letter(ci + 1)} {fmt_value(rows[0][ci])!r} holds numbers, but "
+                f"{len(texts)} of its {len(col)} cells {'is' if len(texts) == 1 else 'are'} text, "
+                f"such as {v!r} in {get_column_letter(ci + 1)}{i}. Convert them before adding up."
+            )
+    return notes
 
 
 def _filled(row) -> list:
@@ -605,6 +643,9 @@ def cmd_read(args) -> None:
             if len(bounds) != 4 or any(b is None for b in bounds):
                 die(f"{args.range!r} is not an A1-style range like \"A3:F40\"")
             min_col, min_row, max_col, max_row = bounds
+            # Past the end of the sheet there are only empty cells to print.
+            max_col = max(min_col, min(max_col, wsf.max_column))
+            max_row = max(min_row, min(max_row, wsf.max_row))
         else:
             min_col, min_row = 1, 1
             max_col, max_row = wsf.max_column, wsf.max_row
@@ -633,7 +674,7 @@ def cmd_read(args) -> None:
 
     def render(rs) -> str:
         if args.format == "md":
-            return as_markdown(rs)
+            return as_markdown(rs, args.cell_width)
         if args.format == "csv":
             return as_csv(rs)
         if args.format == "tsv":
@@ -678,11 +719,20 @@ def cmd_to_csv(args) -> None:
     if out.exists() and not args.force:
         die(f"{out} exists — pass --force to overwrite it, or -o to write elsewhere")
     rows = read_grid(wsf, wsv, wsf.max_row, wsf.max_column)
+    # A title above the header would become the header of the dump, and every
+    # reader that goes by column names would look for "Date" and not find it.
+    top = 0 if args.all else guess_header(rows) or 0
+    rows = rows[top:]
     with out.open("w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh, delimiter=args.delimiter, lineterminator="\n")
         for row in rows:
             w.writerow([fmt_value(c, exact=True) for c in row])
-    print(f"wrote {out} ({len(rows)} rows, {wsf.max_column} cols, utf-8)")
+    print(
+        f"wrote {out} ({len(rows)} rows, {wsf.max_column} cols, utf-8)"
+        + (f" from the header in row {top + 1}; --all keeps the {top} above it" if top else "")
+    )
+    for note in number_texts(rows, top):
+        warn(note)
     # read_grid falls back to the formula text when nothing cached a result, so
     # a file written by a tool and never opened in Excel dumps "=SUM(B2:B4)"
     # where a number belongs — and the `awk` this dump exists to feed reads that
@@ -714,6 +764,8 @@ def coerce(value, fmt: "str | None", where: str):
     """
     if value is None or value == "":
         return None
+    if isinstance(value, str) and value.startswith("=") and fmt != "text":
+        return value
     if fmt is not None and fmt not in NUMBER_FORMATS:
         fmt = KIND_TO_FORMAT.get(kind_of_format(fmt))
     if fmt == "text" and not isinstance(value, str):
@@ -723,25 +775,36 @@ def coerce(value, fmt: "str | None", where: str):
         # thing the declaration was there to prevent.
         return str(value)
     if fmt in DATE_FORMATS and isinstance(value, str):
+        # Dots mean day first wherever they are used, so 31.08.2026 has one
+        # reading. Slashes do not: 05/06/2026 is refused rather than guessed.
+        raw = DOTTED_DATE_RE.sub(r"\3-\2-\1", value.strip())
         try:
-            if fmt == "date":
-                return dt.date.fromisoformat(value)
             if fmt == "time":
-                return dt.time.fromisoformat(value)
-            return dt.datetime.fromisoformat(value)
+                return dt.time.fromisoformat(raw)
+            moment = dt.datetime.fromisoformat(raw)
+            if fmt == "datetime":
+                return moment
+            # str() of a datetime ends in 00:00:00. Any other time would be lost.
+            if moment.time() == dt.time():
+                return moment.date()
+            raise ValueError
         except ValueError:
-            die(f"{where}: {value!r} is not an ISO {fmt} (expected e.g. 2026-08-31)")
+            die(f"{where}: {value!r} is not a {fmt} (expected e.g. 2026-08-31 or 31.08.2026)")
     if fmt in NUMERIC_FORMATS and isinstance(value, str):
-        raw = value.replace(" ", "").replace("\u00a0", "").replace(",", ".")
+        raw = NUMBER_NOISE_RE.sub("", value).replace("\u2212", "-").replace(",", ".")
         # "7%" is what a person writes and what a percent column cannot store:
         # Excel holds the fraction and the format supplies the sign.
         pct = fmt == "percent" and raw.endswith("%")
         if pct:
             raw = raw[:-1]
         try:
-            return float(raw) / 100 if pct else float(raw)
+            number = float(raw)
         except ValueError:
             die(f"{where}: {value!r} is not a number, and that column holds numbers")
+        if fmt == "percent" and not pct and abs(number) >= 1:
+            # "7,5" copied from under a "Fee, %" header would be stored as 750 %.
+            die(f'{where}: {value!r} is unclear in a percent column: write "{value.strip()} %", or the fraction as a number')
+        return number / 100 if pct else number
     return value
 
 
@@ -774,13 +837,70 @@ def kind_of_format(nf: "str | None") -> str:
     return "unknown"
 
 
-def number_format(fmt: "str | None") -> "str | None":
+def number_format(fmt: "str | None", cyrillic: bool = False) -> "str | None":
     if fmt is None:
         return None
+    if cyrillic and fmt in CYRILLIC_FORMATS:
+        return CYRILLIC_FORMATS[fmt]
     return NUMBER_FORMATS.get(fmt, fmt)
 
 
-def write_sheet(wb, spec: dict, index: int) -> "tuple[str, int]":
+def shown_length(cell) -> int:
+    """How many characters Excel shows for a cell, thousands and currency included.
+    A number wider than its column comes out as ####."""
+    v, nf = cell.value, cell.number_format
+    kind = kind_of_format(nf)
+    if v is None:
+        return 0
+    if isinstance(v, (dt.datetime, dt.date)):
+        return len(nf)
+    if isinstance(v, (int, float)) and kind in ("number", "percent"):
+        decimals = len(m[1]) if (m := re.search(r"\.([0#]+)", nf)) else 0
+        extra = len("".join(re.findall(r'"([^"]*)"', nf)))
+        return len(f"{v * 100:.{decimals}f}%" if kind == "percent" else f"{v:,.{decimals}f}") + extra
+    return max(len(line) for line in str(v).split("\n"))
+
+
+def summarize(ws, columns: list, header_at: int, n: int, totals_at: "int | None") -> str:
+    """One line per column: what kind of cells it holds, from where to where, and
+    the total under it. It answers what the file would be opened again to check.
+
+    A short table follows in full. An agent that quotes rows in its answer and has
+    seen only the ends of each column makes up the ones in between.
+    """
+    def brief(v, exact: bool = False) -> str:
+        return fmt_value(round(v, 4 if abs(v) >= 1 else 6) if isinstance(v, float) else v, exact)
+
+    lines = [
+        f"{ws.title}: header in row {header_at}, "
+        + (f"{n} row{'' if n == 1 else 's'} in {header_at + 1}–{header_at + n}" if n else "no rows")
+        + (f", total in row {totals_at}" if totals_at else "")
+    ]
+    for ci, col in enumerate(columns, start=1):
+        values = [ws.cell(row=header_at + 1 + i, column=ci).value for i in range(n)]
+        filled = [v for v in values if v is not None]
+        kinds = {"number" if cell_type(v) in ("int", "float") else cell_type(v) for v in filled}
+        line = f"  {get_column_letter(ci):<2} {col['header']}: {'/'.join(sorted(kinds)) or 'empty'}"
+        if filled and len(filled) < n:
+            line += f", {n - len(filled)} empty"
+        if filled:
+            ends = [filled[0], filled[-1]]
+            if kinds <= {"number"} or kinds <= {"date"} or kinds <= {"datetime"}:
+                line += f", from {brief(min(filled), True)} to {brief(max(filled), True)}"
+            else:
+                line += f", {clip(fmt_value(ends[0]), 30)} … {clip(fmt_value(ends[1]), 30)}"
+        total = ws.cell(row=totals_at, column=ci).value if totals_at and ci > 1 else None
+        if total is not None:
+            line += f"; total {brief(total)}"
+        lines.append(line)
+    if 0 < n <= SHORT_TABLE:
+        last = totals_at or header_at + n
+        rows = ws.iter_rows(min_row=header_at, max_row=last, max_col=len(columns), values_only=True)
+        lines.append(as_markdown([[brief(v) for v in row] for row in rows], 40))
+    return "\n".join(lines)
+
+
+def write_sheet(wb, spec: dict, index: int) -> str:
     where = f"sheet {index + 1}"
     if not isinstance(spec, dict):
         die(f"{where}: expected an object describing a sheet, got {type(spec).__name__}")
@@ -810,6 +930,7 @@ def write_sheet(wb, spec: dict, index: int) -> "tuple[str, int]":
             )
     keys = [c.get("key", c["header"]) for c in columns]
     formats = [c.get("format") for c in columns]
+    cyrillic = any(re.search("[\u0400-\u04ff]", str(c["header"])) for c in columns)
 
     row_at = 1
     title = spec.get("title")
@@ -842,7 +963,7 @@ def write_sheet(wb, spec: dict, index: int) -> "tuple[str, int]":
         for ci, value in enumerate(values, start=1):
             where = f"sheet {name!r} row {ri + 1} column {columns[ci - 1]['header']!r}"
             c = ws.cell(row=header_at + 1 + ri, column=ci, value=coerce(value, formats[ci - 1], where))
-            nf = number_format(formats[ci - 1])
+            nf = number_format(formats[ci - 1], cyrillic)
             if nf:
                 c.number_format = nf
 
@@ -868,7 +989,7 @@ def write_sheet(wb, spec: dict, index: int) -> "tuple[str, int]":
     totals = spec.get("totals")
     if totals:
         if not isinstance(totals, dict):
-            die(f"sheet {name!r}: 'totals' must be an object mapping a column key to \"sum\"")
+            die(f"sheet {name!r}: 'totals' must be an object mapping a column key to \"sum\" or a value")
         # A typo here used to produce a bold totals row with an empty cell under
         # it and exit 0 — a report that looks finished and is missing its total.
         unknown = [k for k in totals if k not in keys]
@@ -878,37 +999,48 @@ def write_sheet(wb, spec: dict, index: int) -> "tuple[str, int]":
                 f"which is not a column key. Keys here: {', '.join(repr(k) for k in keys)}"
             )
         trow = last_data + 1
-        ws.cell(row=trow, column=1, value=spec.get("totals_label", "Total")).font = TOTAL_FONT
+        ws.cell(row=trow, column=1, value=spec.get("totals_label") or ("Итого" if cyrillic else "Total")).font = TOTAL_FONT
         for ci, key in enumerate(keys, start=1):
-            op = totals.get(key)
-            if not op:
+            c = ws.cell(row=trow, column=ci)
+            c.border = Border(top=THIN)
+            total = totals.get(key)
+            if total is None:
                 continue
-            if op != "sum":
-                die(f"sheet {name!r}: totals only supports 'sum', got {op!r}")
-            col = get_column_letter(ci)
-            # A value, not a formula: openpyxl writes formulas with no cached
-            # result, so a reader that never opens the file in Excel sees None.
-            total = sum(
-                v for v in (ws.cell(row=header_at + 1 + i, column=ci).value for i in range(len(rows)))
-                if isinstance(v, (int, float)) and not isinstance(v, bool)
-            )
-            c = ws.cell(row=trow, column=ci, value=total)
+            if total == "sum":
+                # A value, not a formula: openpyxl writes formulas with no cached
+                # result, so a reader that never opens the file in Excel sees None.
+                total = round(sum(
+                    v for v in (ws.cell(row=header_at + 1 + i, column=ci).value for i in range(len(rows)))
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)
+                ), 10)
+            c.value = coerce(total, formats[ci - 1], f"sheet {name!r} total of {columns[ci - 1]['header']!r}")
             c.font = TOTAL_FONT
-            nf = number_format(formats[ci - 1])
+            nf = number_format(formats[ci - 1], cyrillic)
             if nf:
                 c.number_format = nf
-            c.border = Border(top=THIN)
         last_data = trow
 
+    lines, wrapped = 1, []
     for ci, col in enumerate(columns, start=1):
+        header = str(col["header"])
+        cells = [ws.cell(row=r, column=ci) for r in range(header_at + 1, last_data + 1)]
+        longest = max([shown_length(c) for c in cells], default=0)
         width = col.get("width")
+        if width and any(isinstance(c.value, (int, float, dt.date)) for c in cells):
+            width = max(width, longest + 2)
         if width is None:
-            longest = max(
-                [len(str(col["header"]))]
-                + [len(fmt_value(ws.cell(row=r, column=ci).value)) for r in range(header_at + 1, last_data + 1)]
-            )
-            width = min(max(longest + 2, 10), 60)
+            # A long header over short values wraps instead of stretching the column.
+            words = max(len(w) for w in header.split() or [""])
+            width = min(max(longest + 2, int(words * 1.15) + 3, min(len(header) + 4, 16)), MAX_WIDTH)
         ws.column_dimensions[get_column_letter(ci)].width = width
+        lines = max(lines, len(textwrap.wrap(header, max(int(width) - 3, 1))))
+        if longest > width:
+            wrapped.append(ci)
+    ws.row_dimensions[header_at].height = 15 * lines + 5
+    if wrapped:
+        for row in ws.iter_rows(min_row=header_at + 1, max_row=last_data):
+            for c in row:
+                c.alignment = Alignment(vertical="top", wrap_text=c.column in wrapped)
 
     if spec.get("freeze_header", True):
         ws.freeze_panes = ws.cell(row=header_at + 1, column=1).coordinate
@@ -916,7 +1048,7 @@ def write_sheet(wb, spec: dict, index: int) -> "tuple[str, int]":
         ws.auto_filter.ref = (
             f"A{header_at}:{get_column_letter(len(columns))}{header_at + len(rows)}"
         )
-    return name, len(rows)
+    return summarize(ws, columns, header_at, len(rows), last_data if totals else None)
 
 
 def cmd_write(args) -> None:
@@ -932,8 +1064,8 @@ def cmd_write(args) -> None:
     wb = Workbook()
     written = [write_sheet(wb, s, i) for i, s in enumerate(sheets)]
     wb.save(out)
-    parts = ", ".join(f"{n} ({r} row{'' if r == 1 else 's'})" for n, r in written)
-    print(f"wrote {out} ({out.stat().st_size} bytes) — {parts}")
+    print(f"wrote {out} ({out.stat().st_size} bytes)")
+    print("\n".join(written))
 
 
 # --------------------------------------------------------------------------- #
@@ -1008,7 +1140,8 @@ def cmd_patch(args) -> None:
     out = check_out(path, args)
     wb = load_workbook(path, keep_vba=path.suffix.lower() == ".xlsm")
     before = inventory(wb)
-    formulas = 0
+    changes = []
+    totals, cells = {}, {}
     for i, e in enumerate(edits, start=1):
         if not isinstance(e, dict):
             die(f"edit {i}: expected an object, got {type(e).__name__}")
@@ -1016,6 +1149,11 @@ def cmd_patch(args) -> None:
         if not e.get("cell"):
             die(f"edit {i}: 'cell' is required (e.g. \"B7\")")
         cell_ref = check_cell_ref(e["cell"], f"edit {i}")
+        old = ws[cell_ref].value
+        if ws.title not in totals:
+            row = find_total(ws, last_data_row(ws))
+            totals[ws.title] = (row, *plain_totals(ws, row)) if row else (0, {}, [])
+        cells.setdefault(ws.title, []).append((ws[cell_ref].row, ws[cell_ref].column))
         if "formula" in e and "value" in e:
             die(f"edit {i} ({cell_ref}): give either 'value' or 'formula', not both")
         if "formula" not in e and "value" not in e:
@@ -1028,20 +1166,23 @@ def cmd_patch(args) -> None:
         fmt = e.get("format")
         if "formula" in e:
             ws[cell_ref] = e["formula"]
-            formulas += 1
         else:
-            ws[cell_ref] = coerce(e.get("value"), fmt, f"edit {i} ({cell_ref})")
+            ws[cell_ref] = coerce(e.get("value"), fmt or ws[cell_ref].number_format, f"edit {i} ({cell_ref})")
         nf = number_format(fmt)
         if nf:
             ws[cell_ref].number_format = nf
-    if formulas:
-        # Excel recalculates on open, so the person sees numbers. Until then the
-        # file has none — anything reading it as data gets None.
-        wb.calculation.fullCalcOnLoad = True
-    wb.save(out)
-    report_losses(before, out)
-    note = f" ({formulas} formula(s) — recalculated when someone opens the file)" if formulas else ""
-    print(f"patched {out}: {len(edits)} cell{'' if len(edits) == 1 else 's'}{note}")
+        changes.append(f"{ws.title}!{cell_ref} {fmt_value(old) or 'empty'} → {fmt_value(ws[cell_ref].value) or 'empty'}")
+    done, left = [], []
+    for title, (row, sums, others) in totals.items():
+        # A total among the edits themselves stays as given.
+        given = {c for r, c in cells[title] if r == row}
+        stale = {c for r, c in cells[title] if r < row} - given
+        added, unknown = update_totals(wb[title], row, {c: top for c, top in sums.items() if c in stale})
+        done += [f"{title}!{a}" for a in added]
+        left += [f"{title}!{get_column_letter(c)}{row}" for c in sorted(stale.intersection(others).union(unknown))]
+    save(wb, out, before)
+    print(f"patched {out}: {'; '.join(changes)}")
+    report_totals(done, left)
 
 
 def column_formats(ws, upto_row: int, limit: int = 50) -> "list[str]":
@@ -1090,23 +1231,145 @@ def last_data_row(ws) -> int:
 
 
 def looks_like_totals(ws, row: int) -> bool:
-    """A bold label in the first column *and* a number somewhere in the row.
-
-    Bold alone catches the title of a report as readily as its totals line,
-    and a warning that fires on every titled sheet is a warning people stop
-    reading. A total has an arithmetic result next to its label; a title does
-    not.
-    """
+    """A label in the first column that is bold or says "total", and a number or a
+    formula somewhere beside it. Bold alone would catch the title of a report."""
     if row < 1 or row > ws.max_row:
         return False
     first = ws.cell(row=row, column=1)
-    if not first.value or not (first.font and first.font.bold):
+    if not isinstance(first.value, str) or not (first.font.bold or TOTAL_RE.match(first.value)):
         return False
-    return any(
-        isinstance(ws.cell(row=row, column=c).value, (int, float))
-        and not isinstance(ws.cell(row=row, column=c).value, bool)
-        for c in range(2, ws.max_column + 1)
-    )
+    rest = [ws.cell(row=row, column=c).value for c in range(2, ws.max_column + 1)]
+    return any(cell_type(v) in ("int", "float", "formula") for v in rest)
+
+
+REF_RE = re.compile(r"(\$?[A-Za-z]{1,3}\$?)(\d+)")
+
+
+def shift_ref(ref: str, at: int, n: int) -> str:
+    """A reference after `n` rows were put in at row `at`. A range that ended right
+    above them takes them in, as a total over the rows above it has to."""
+    rows = [int(r) for _, r in REF_RE.findall(ref)]
+    grows = len(rows) == 2 and rows[0] < rows[1] == at - 1
+    seen = iter(range(len(rows)))
+
+    def move(m):
+        row, last = int(m[2]), next(seen) == 1
+        return m[1] + str(row + n if row >= at or (last and grows) else row)
+
+    return REF_RE.sub(move, ref)
+
+
+def shift_formula(text: str, home: str, sheet: str, at: int, n: int) -> str:
+    """The same for every reference to `sheet` in a formula on sheet `home`."""
+    tokens = Tokenizer(text if text.startswith("=") else "=" + text)
+    for t in tokens.items:
+        if t.type == "OPERAND" and t.subtype == "RANGE":
+            prefix, sep, ref = t.value.rpartition("!")
+            if (prefix.strip("'").replace("''", "'") if sep else home) == sheet:
+                t.value = prefix + sep + shift_ref(ref, at, n)
+    return ("=" if text.startswith("=") else "") + "".join(t.value for t in tokens.items)
+
+
+def insert_rows(wb, ws, at: int, n: int) -> None:
+    """Put `n` empty rows in at row `at`, and move along all that points below it.
+
+    openpyxl's own insert_rows moves the cells and nothing else, so a total keeps
+    adding up the old rows and a summary on another sheet reads the wrong one.
+    """
+    ws.insert_rows(at, amount=n)
+    here = ws.title
+    for sheet in wb.worksheets:
+        for row in sheet.iter_rows():
+            for c in row:
+                if isinstance(c.value, str) and c.value.startswith("=") and c.data_type == "f":
+                    c.value = shift_formula(c.value, sheet.title, here, at, n)
+        for chart in getattr(sheet, "_charts", []):
+            for series in chart.series:
+                for source in (series.val, series.cat, series.tx, getattr(series, "xVal", None), getattr(series, "yVal", None)):
+                    for ref in (getattr(source, "numRef", None), getattr(source, "strRef", None)):
+                        if ref is not None and ref.f:
+                            ref.f = shift_formula(ref.f, sheet.title, here, at, n)
+    for scope in [wb, *wb.worksheets]:
+        for name in scope.defined_names.values():
+            name.attr_text = shift_formula(name.attr_text, "", here, at, n)
+    for band in list(ws.merged_cells.ranges):
+        if band.min_row >= at:
+            band.shift(row_shift=n)
+    for rule in ws.data_validations.dataValidation:
+        rule.sqref = type(rule.sqref)(" ".join(shift_ref(str(r), at, n) for r in rule.sqref.ranges))
+    rules, ws.conditional_formatting = ws.conditional_formatting, ConditionalFormattingList()
+    for area in rules:
+        for rule in area.rules:
+            rule.formula = [shift_formula(f, here, here, at, n) for f in rule.formula]
+            ws.conditional_formatting.add(" ".join(shift_ref(str(r), at, n) for r in area.sqref.ranges), rule)
+    for table in ws.tables.values():
+        table.ref = shift_ref(table.ref, at, n)
+        if table.autoFilter:
+            table.autoFilter.ref = shift_ref(table.autoFilter.ref, at, n)
+    if ws.auto_filter.ref:
+        ws.auto_filter.ref = shift_ref(ws.auto_filter.ref, at, n)
+    if ws.print_area:
+        ws.print_area = shift_ref(ws.print_area.rpartition("!")[2], at, n)
+    heights = {r: d.height for r, d in ws.row_dimensions.items() if d.height}
+    for r in heights:
+        ws.row_dimensions[r].height = None
+    for r, height in heights.items():
+        ws.row_dimensions[r + n if r >= at else r].height = height
+
+
+def find_total(ws, last: int, above: int = 0) -> "int | None":
+    """The lowest total row between `above` and `last`."""
+    return next((r for r in range(last, above, -1) if looks_like_totals(ws, r)), None)
+
+
+def plain_totals(ws, row: int) -> "tuple[dict[int, int], list[int]]":
+    """The plain numbers in a total row: which are the sum of their column, with the
+    row each sum starts in, and which are not. Asked before a change, because
+    afterwards an outdated sum and an average look the same."""
+    sums, others = {}, []
+    for ci in range(2, ws.max_column + 1):
+        value = ws.cell(row=row, column=ci).value
+        if cell_type(value) not in ("int", "float"):
+            continue
+        top, added = row, 0
+        while top > 1 and not isinstance(v := ws.cell(row=top - 1, column=ci).value, str):
+            top -= 1
+            added += v if cell_type(v) in ("int", "float") else 0
+        if abs(added - value) < 0.005:
+            sums[ci] = top
+        else:
+            others.append(ci)
+    return sums, others
+
+
+def update_totals(ws, row: int, sums: "dict[int, int]") -> "tuple[list[str], list[int]]":
+    """Add up the columns `plain_totals` found to be sums again. A column that has
+    got a formula since is handed back: its result is not known here."""
+    done, left = [], []
+    for ci, top in sums.items():
+        cell = ws.cell(row=row, column=ci)
+        column = [ws.cell(row=r, column=ci).value for r in range(top, row)]
+        if any(cell_type(v) == "formula" for v in column):
+            left.append(ci)
+            continue
+        cell.value = round(sum(v for v in column if cell_type(v) in ("int", "float")), 10)
+        done.append(f"{cell.coordinate} = {cell.value:g}" if cell.value == int(cell.value) else f"{cell.coordinate} = {cell.value}")
+    return done, left
+
+
+def report_totals(done: "list[str]", left: "list[str]") -> None:
+    """Only the author of a total that is no sum, such as an average, knows what it means."""
+    if done:
+        print(f"  totals added up anew: {', '.join(done)}")
+    if left:
+        warn(f"{', '.join(left)} in the total row is a plain number that this could not add up again; check it")
+
+
+def save(wb, out: Path, before: "dict[str, int]") -> None:
+    """openpyxl stores no results for formulas, so have Excel work them out on open."""
+    wb.calculation.fullCalcOnLoad = True
+    wb.save(out)
+    report_losses(before, out)
 
 
 def cmd_append(args) -> None:
@@ -1121,145 +1384,80 @@ def cmd_append(args) -> None:
     wb = load_workbook(path, keep_vba=path.suffix.lower() == ".xlsm")
     before = inventory(wb)
     ws = pick_sheet(wb, args.sheet)
-    used = ws.max_row
     last = last_data_row(ws)
-    if args.at is not None and not 1 <= args.at <= used + 1:
-        die(
-            f"--at {args.at} is outside {ws.title!r}, which has rows 1–{used}. "
-            f"Use --at 1..{used} to insert, or leave it off to append at the end."
-        )
-    header = None
-    if args.header_row:
-        if not 1 <= args.header_row <= used:
-            die(f"--header-row {args.header_row} is outside {ws.title!r} (1–{used})")
-        header = [c.value for c in ws[args.header_row]]
-    formats = column_formats(ws, last)
+    if args.at is not None and not 1 < args.at <= last + 1:
+        die(f"--at {args.at} is outside the data of {ws.title!r}: rows can go in at 2–{last + 1}")
+    if args.header_row and not 1 <= args.header_row <= last:
+        die(f"--header-row {args.header_row} is outside {ws.title!r} (1–{last})")
+    header_row = args.header_row
+    if not header_row:
+        guess = guess_header([[c.value for c in row] for row in ws.iter_rows(max_row=15)])
+        header_row = guess + 1 if guess is not None else None
+    header = [c.value for c in ws[header_row]] if header_row else []
 
-    if args.at:
-        # openpyxl's insert_rows moves cells and nothing else: formulas keep
-        # their old references and merged ranges stay where they were. Rather
-        # than silently mangling a sheet, refuse the ones where that shows.
-        below = [
-            c.coordinate
-            for row in ws.iter_rows(min_row=args.at)
-            for c in row
-            if isinstance(c.value, str) and c.value.startswith("=")
-        ]
-        if below:
-            die(
-                f"--at {args.at} would shift {len(below)} formula cell(s) "
-                f"({', '.join(below[:5])}) whose references openpyxl does not "
-                "update. Append at the end instead, or rewrite the sheet."
-            )
-        # Same story for merged ranges: the cells under a band move down and the
-        # band does not, leaving a merge over three empty cells and an unmerged
-        # orphan below it. A title band above the insertion point is untouched,
-        # so only the ones reaching to it or past it are refused.
-        bands = [str(m) for m in ws.merged_cells.ranges if m.max_row >= args.at]
-        if bands:
-            die(
-                f"--at {args.at} would shift {len(bands)} merged range(s) "
-                f"({', '.join(bands[:5])}) which openpyxl does not move. "
-                "Append at the end instead, or rewrite the sheet."
-            )
-        # A totals row below the insertion point holds a value, not a formula
-        # (see write_sheet), so it is now stale by exactly the rows just added.
-        for r in range(args.at, ws.max_row + 1):
-            if looks_like_totals(ws, r):
-                warn(
-                    f"row {r} of {ws.title!r} ({ws.cell(row=r, column=1).value!r}) "
-                    "looks like a totals row and holds values, not formulas — it "
-                    "does not include the new rows. Recompute it and `patch` it."
-                )
-                break
-        # Take the formats from the row above the insertion point, or from the
-        # row being pushed down when inserting at the very top — and take them
-        # before the insert, while those rows are still where they were.
-        ref_row = args.at - 1 if args.at > 1 else args.at
-        formats = column_formats(ws, ref_row)
-        ws.insert_rows(args.at, amount=len(rows))
-        start = args.at
-    else:
-        start = last + 1
-        # A gap of one is an empty row somebody styled just under the table, and
-        # writing into it is what was wanted anyway. A gap of more than that is
-        # a formatted-but-empty region, and landing in the middle of it would put
-        # the new rows nowhere near the table.
-        if used - last > 1:
-            warn(
-                f"{ws.title!r} reports {used} rows but the last one holding data "
-                f"is {last} — everything below that is styled and empty. "
-                f"Appending at row {start}, not row {used + 1}."
-            )
-        # This skill writes its own totals row in bold, and so does everyone
-        # else; appending under one puts new data below the sum of the old.
-        if looks_like_totals(ws, last):
-            warn(
-                f"row {last} of {ws.title!r} looks like a totals row "
-                f"({ws.cell(row=last, column=1).value!r} is bold). The new rows go "
-                f"*below* it and the total will not include them — pass --at {last} "
-                "to put them above it instead."
-            )
+    # New rows belong above the total. Anything may follow it, such as a signature.
+    total = find_total(ws, last, header_row or 0)
+    start = args.at or total or last + 1
+    model = start - 1 if start - 1 > (header_row or 0) else None
+    formats = column_formats(ws, start - 1)
 
     # What each column holds, read off the formats being copied. Rows arriving
     # from a CSV or a chat message are strings, and a string written into a
     # currency column looks perfectly right in Excel while being invisible to
     # every SUM below it — the failure nobody notices until the report is sent.
-    kinds = [kind_of_format(nf) for nf in formats]
-    if header:
-        blank = [i + 1 for i, h in enumerate(header) if h is None or str(h).strip() == ""]
-        if blank:
-            die(
-                f"row {args.header_row} of {ws.title!r} has no label in column(s) "
-                f"{', '.join(get_column_letter(i) for i in blank)}, so object rows "
-                "cannot be mapped to them. Pass arrays instead, or --header-row "
-                "pointing at the real header."
-            )
-
-    for ri, row in enumerate(rows):
+    grid = []
+    for ri, row in enumerate(rows, start=1):
         if isinstance(row, dict):
             if not header:
-                die("rows given as objects need --header-row to map keys to columns")
+                die("rows given as objects need a header; name its row with --header-row")
             unknown = [k for k in row if k not in header]
             if unknown:
                 die(
-                    f"row {ri + 1}: {', '.join(repr(k) for k in unknown)} does not "
-                    f"match any column in row {args.header_row}. Columns: "
-                    f"{', '.join(repr(h) for h in header)}"
+                    f"row {ri}: {', '.join(repr(k) for k in unknown)} does not match any column "
+                    f"in row {header_row}. Columns: {', '.join(repr(h) for h in header if h)}"
                 )
-            values = [row.get(h) for h in header]
-        elif isinstance(row, list):
-            if len(row) > ws.max_column:
-                warn(
-                    f"row {ri + 1} has {len(row)} values but {ws.title!r} is "
-                    f"{ws.max_column} columns wide — the extra ones land in "
-                    "unlabelled columns past the table"
-                )
-            values = row
-        else:
-            die(f"row {ri + 1}: expected an object or an array")
-        for ci, value in enumerate(values, start=1):
-            kind = kinds[ci - 1] if ci <= len(kinds) else "unknown"
-            label = header[ci - 1] if header and ci <= len(header) else get_column_letter(ci)
-            value = coerce(
-                value, KIND_TO_FORMAT.get(kind), f"row {ri + 1} column {label!r}"
-            )
-            c = ws.cell(row=start + ri, column=ci, value=value)
-            if ci <= len(formats):
+            row = [row.get(h) if h else None for h in header]
+        elif not isinstance(row, list):
+            die(f"row {ri}: expected an object or an array")
+        elif len(row) > ws.max_column:
+            die(f"row {ri}: {len(row)} values, but {ws.title!r} is {ws.max_column} columns wide")
+        grid.append([
+            coerce(v, formats[ci], f"row {ri} column {header[ci] if ci < len(header) and header[ci] else get_column_letter(ci + 1)!r}")
+            for ci, v in enumerate(row)
+        ])
+
+    covered = total is not None and start <= total
+    sums, others = plain_totals(ws, total) if covered else ({}, [])
+    insert_rows(wb, ws, start, len(grid))
+    by_formula = set()
+    for ri, row in enumerate(grid):
+        for ci in range(1, ws.max_column + 1):
+            c = ws.cell(row=start + ri, column=ci)
+            if model:
+                above = ws.cell(row=model, column=ci)
+                c._style = copy(above._style)
+                if ci > len(row) or row[ci - 1] is None:
+                    if above.data_type == "f" and isinstance(above.value, str):
+                        c.value = Translator(above.value, above.coordinate).translate_formula(c.coordinate)
+                        by_formula.add(get_column_letter(ci))
+            if ci <= len(row) and row[ci - 1] is not None:
+                c.value = row[ci - 1]
+            if c.number_format == "General":
                 c.number_format = formats[ci - 1]
-    if not args.at and ws.auto_filter.ref:
-        min_col, min_row, max_col, _ = range_boundaries(ws.auto_filter.ref)
-        ws.auto_filter.ref = (
-            f"{get_column_letter(min_col)}{min_row}:"
-            f"{get_column_letter(max_col)}{last + len(rows)}"
-        )
-    wb.save(out)
-    report_losses(before, out)
-    where = f"at row {start}" if args.at else f"after row {last}"
+        if model and ws.row_dimensions[model].height:
+            ws.row_dimensions[start + ri].height = ws.row_dimensions[model].height
+    done, left = update_totals(ws, total + len(grid), sums) if covered else ([], [])
+    save(wb, out, before)
+
+    end = start + len(grid) - 1
     print(
-        f"appended {len(rows)} row{'' if len(rows) == 1 else 's'} to {out} "
-        f"({ws.title}, {where}, now {last_data_row(ws)} rows)"
+        f"added {len(grid)} row{'' if len(grid) == 1 else 's'} to {out}: {ws.title}, "
+        f"{start}–{end}" + (f", above the total in row {total + len(grid)}" if covered else "")
     )
+    if by_formula:
+        print(f"  filled by the formula of the row above: column {', '.join(sorted(by_formula))}")
+    report_totals(done, [f"{get_column_letter(ci)}{total + len(grid)}" for ci in sorted(others + left)])
+    print("  formulas, filters, rules and lists that covered the rows above now cover these too")
 
 
 # --------------------------------------------------------------------------- #
@@ -1291,6 +1489,7 @@ def main() -> None:
     s.add_argument("--max-rows", type=int, default=50)
     s.add_argument("--max-cols", type=int, default=30)
     s.add_argument("--max-bytes", type=int, default=60000, help="cap on rendered output (default 60000)")
+    s.add_argument("--cell-width", type=int, help="md only: clip long cells")
     s.add_argument("--formulas", action="store_true", help="formula text instead of values")
     s.add_argument("--encoding", help="csv only: the encoding, instead of sniffing for one")
     s.add_argument("--delimiter", help="csv only: the delimiter, instead of sniffing for one")
@@ -1300,6 +1499,7 @@ def main() -> None:
     s.add_argument("--sheet")
     s.add_argument("-o", "--out")
     s.add_argument("--delimiter", default=",")
+    s.add_argument("--all", action="store_true", help="keep the rows above the header too")
     s.add_argument("--force", action="store_true", help="overwrite an existing file")
 
     s = sub.add_parser("write", help="create a workbook from a json spec")
@@ -1313,12 +1513,12 @@ def main() -> None:
     s.add_argument("-o", "--out", help="write elsewhere instead of in place")
     s.add_argument("--force", action="store_true", help="let -o overwrite an existing file")
 
-    s = sub.add_parser("append", help="add rows to the end of a sheet")
+    s = sub.add_parser("append", help="add rows to a table, above its total row")
     s.add_argument("file")
     s.add_argument("--from", dest="rows", required=True, metavar="ROWS.JSON")
     s.add_argument("--sheet")
-    s.add_argument("--header-row", type=int, help="row holding the column names, for object rows")
-    s.add_argument("--at", type=int, metavar="ROW", help="insert at this row instead of at the end")
+    s.add_argument("--header-row", type=int, help="the row with the column names, when the guess is wrong")
+    s.add_argument("--at", type=int, metavar="ROW", help="put the rows in here instead")
     s.add_argument("-o", "--out", help="write elsewhere instead of in place")
     s.add_argument("--force", action="store_true", help="let -o overwrite an existing file")
 

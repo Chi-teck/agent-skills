@@ -23,9 +23,8 @@ point `-C` at that directory instead.
 
 Render a PDF locally with headless Chrome — from a local HTML file, or from a description, in which
 case the document is written first. `--preview` rasterises the finished PDF to one PNG per page, so
-the result can be checked as it will actually print; page size, margins, breaks and repeating table
-headers come from `@page` and print CSS, and both the rules for those and a base stylesheet to start
-from ship with the skill.
+the result can be checked as it will actually print. A page template, a stylesheet and the PT fonts
+ship with the skill, so page size, margins, breaks and repeating table headers are already settled.
 
 *Requires Bash, google-chrome-stable and poppler-utils.*
 
@@ -35,8 +34,7 @@ Read, create and update Excel workbooks (`.xlsx`, `.xlsm`) and CSV with openpyxl
 delimiters, decodes legacy encodings on request (`--encoding cp1251`), and turns decimal commas into
 real numbers. ISO dates by default; `$`, `€`, `₽` and raw Excel formats per column.
 
-*Requires Bash and Python 3.11+ with the `venv` module. Run `scripts/setup.sh` once after
-installing — it needs network access to fetch the pinned openpyxl.*
+*Requires Python 3.11+ with openpyxl 3.1.*
 
 ## License
 

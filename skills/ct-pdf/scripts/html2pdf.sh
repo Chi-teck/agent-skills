@@ -18,8 +18,9 @@
 # .txt: Chrome picks its parser off the extension and would print those as the
 # plain text they are. Output defaults to the input basename + .pdf. Page
 # geometry (A4/Letter, margins) is controlled by @page CSS in the HTML, not by
-# this script; see the print CSS reference that ships with this skill. Requires
-# google-chrome-stable (no fallback) and poppler-utils.
+# this script. A page that links ct-pdf:document.css gets the stylesheet that
+# ships with this skill; any other page is rendered as it is. Requires
+# google-chrome-stable (no fallback), and poppler-utils for --preview alone.
 
 set -euo pipefail
 
@@ -28,6 +29,7 @@ dpi=100
 pages_cap=0
 timeout=""
 auto_timeout=""
+style_name="ct-pdf:document.css"
 
 fail() { printf 'html2pdf: %s\n' "$1" >&2; exit 1; }
 
@@ -50,6 +52,7 @@ Options:
 Input is a local .html/.htm/.xhtml file, never a URL and never a .md.
 Output defaults to <input basename>.pdf.
 Page geometry (size/margins) lives in @page CSS in the HTML, not here.
+A page that links ct-pdf:document.css gets this skill's stylesheet.
 EOF
   exit "${1:-0}"
 }
@@ -64,6 +67,13 @@ strip_ext() {
     *.*) printf '%s/%s' "$(dirname "$1")" "${base%.*}" ;;
     *)   printf '%s' "$1" ;;
   esac
+}
+
+# A path as a URL: these three would otherwise end it or be decoded.
+file_url() {
+  local path="${1//%/%25}"
+  path="${path//#/%23}"
+  printf 'file://%s' "${path//\?/%3F}"
 }
 
 human_size() {
@@ -107,10 +117,8 @@ input="${args[0]}"
 chrome="google-chrome-stable"
 command -v "$chrome" >/dev/null 2>&1 \
   || fail "google-chrome-stable not found on PATH. This skill renders only with google-chrome-stable; install it and retry."
-for tool in pdfinfo pdftoppm; do
-  command -v "$tool" >/dev/null 2>&1 \
-    || fail "$tool not found on PATH. Install poppler-utils: the page count and the --preview pages both come from it."
-done
+[ "$preview" -eq 0 ] || command -v pdftoppm >/dev/null 2>&1 \
+  || fail "pdftoppm not found on PATH. The --preview pages come from it: install poppler-utils, or drop --preview."
 
 # Input is a local HTML file. A URL is refused here rather than left to Chrome,
 # which would happily render a sign-in page or an error page and call it a PDF.
@@ -131,7 +139,6 @@ case "$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]')" in
 esac
 
 input="$(realpath "$input")"
-target="file://$input"
 output="${args[1]:-$(strip_ext "$input").pdf}"
 
 # Chrome prints as soon as the document is ready, which is too soon for anything
@@ -158,7 +165,23 @@ out_dir="$(dirname "$output")"
 # Isolated profile so a running Chrome instance can't block headless via a lock.
 profile="$(mktemp -d)"
 error_log="$(mktemp)"
-trap 'rm -rf "$profile" "$error_log"' EXIT
+styled=""
+trap 'rm -rf "$profile" "$error_log" ${styled:+"$styled"}' EXIT
+
+# A page links the skill's stylesheet by a name rather than by a path, which the
+# writer would have to work out. The name becomes the path in a copy, made
+# beside the page so that its relative images and links still resolve.
+source_page="$input"
+if grep -qF "$style_name" "$input"; then
+  style="$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]}")")")/assets/document.css"
+  [ -f "$style" ] || fail "the skill's own stylesheet is missing: $style"
+  styled="$(dirname "$input")/.html2pdf-$$.html"
+  page="$(<"$input")"
+  printf '%s\n' "${page//"$style_name"/"$(file_url "$style")"}" 2>/dev/null >"$styled" \
+    || fail "cannot write beside the input, which a page with this stylesheet needs: $(dirname "$input")"
+  source_page="$styled"
+fi
+target="$(file_url "$source_page")"
 
 common=(--headless --disable-gpu --user-data-dir="$profile")
 
@@ -183,9 +206,10 @@ chrome_failed() {
   || chrome_failed "Chrome failed to render PDF"
 [ -s "$output" ] || chrome_failed "no PDF was written"
 
-pages="$(pdfinfo "$output" 2>/dev/null | awk '/^Pages:/{print $2}')"
-[[ "$pages" =~ ^[0-9]+$ ]] \
-  || fail "pdfinfo could not read the PDF that was just written: $output"
+# Chrome writes each page's object uncompressed, so the file itself says how many
+# there are.
+pages="$(grep -aoE '/Type ?/Page\b' "$output" | wc -l | tr -d ' ' || true)"
+[ "$pages" -gt 0 ] || fail "found no pages in the PDF that was just written: $output"
 
 # --- optional preview PNGs ---
 # One page per file, rasterised from the PDF itself, so the preview and the

@@ -1,140 +1,157 @@
-/* ct-pdf — base print stylesheet for a prose document: report, letter, memo,
- * article, CV, anything that is mostly text with headings and tables.
- *
- * Copy it into the document's one <style> block and override underneath. Do not
- * <link> to it from here — the HTML then depends on the skill's directory and
- * stops rendering the day it is moved.
- *
- * For an invoice, a certificate or any bespoke layout, take the first three
- * blocks — geometry, colour, breaks — and write the rest yourself.
- *
- * Why each rule is here, and what to do when it is not enough:
- * references/print-css.md.
- */
+/* The print stylesheet of ct-pdf. SKILL.md is the guide to its parts; html2pdf.sh puts it into a page
+ * that links ct-pdf:document.css. Every rule sits in a layer, so a page's own <style> wins over it. */
 
-/* --- page geometry ------------------------------------------------------- */
+/* The complete font files, not web subsets: a character a subset lacks comes out in a font of the host. */
+@font-face { font-family: "PT Serif"; src: url("fonts/PT_Serif-Web-Regular.ttf"); }
+@font-face { font-family: "PT Serif"; font-style: italic; src: url("fonts/PT_Serif-Web-Italic.ttf"); }
+@font-face { font-family: "PT Serif"; font-weight: 700; src: url("fonts/PT_Serif-Web-Bold.ttf"); }
+@font-face { font-family: "PT Serif"; font-weight: 700; font-style: italic; src: url("fonts/PT_Serif-Web-BoldItalic.ttf"); }
+@font-face { font-family: "PT Sans"; src: url("fonts/PT_Sans-Web-Regular.ttf"); }
+@font-face { font-family: "PT Sans"; font-style: italic; src: url("fonts/PT_Sans-Web-Italic.ttf"); }
+@font-face { font-family: "PT Sans"; font-weight: 700; src: url("fonts/PT_Sans-Web-Bold.ttf"); }
+@font-face { font-family: "PT Sans"; font-weight: 700; font-style: italic; src: url("fonts/PT_Sans-Web-BoldItalic.ttf"); }
+@font-face { font-family: "PT Mono"; src: url("fonts/PTM55FT.ttf"); }
 
-@page { size: A4; margin: 18mm; }
+@layer ct-pdf {
+  :root {
+    --text: #1a1a1a;
+    --muted: #595959;
+    --rule: #cccccc;
+    --accent: #1d4f91;
+    --tint: #eef2f8;
+    --code-bg: #f6f7f9;
+    /* PT Mono stands second for the arrows and box-drawing characters that the other two lack. */
+    --serif: "PT Serif", "PT Mono", serif;
+    --sans: "PT Sans", "PT Mono", sans-serif;
+    --mono: "PT Mono", monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
 
-/* One element on its own landscape page — a wide table, a wide figure:
-   <div class="landscape"> … </div>. Chrome honours named pages. */
-@page landscape { size: A4 landscape; margin: 15mm; }
-.landscape { page: landscape; }
+  /* --- page --- */
 
-/* A page number, for anything longer than one page. Margin boxes paint inside
-   the margin, so nothing in the flow has to make room. Uncomment to use — a
-   one-page letter does not want a "1" at the foot of it. Fixed text and
-   content: url(…) work up here too; content: string(…) does not. */
-/*
-@page        { @bottom-center { content: counter(page) " of " counter(pages);
-                               font: 8.5pt Helvetica; color: #777; } }
-@page :first { @bottom-center { content: none; } }
-*/
+  @page {
+    size: A4;
+    margin: 20mm 22mm 24mm;
+    @bottom-center { content: counter(page) " / " counter(pages); font: 9pt var(--sans); color: var(--muted); }
+  }
+  /* Chrome does not load a font for the margins alone: without this hidden character, the page number of a page with
+     no other PT Sans text comes out in a font of the host. */
+  body::before { content: "0"; position: absolute; visibility: hidden; font-family: var(--sans); }
+  @page landscape { size: A4 landscape; }
+  .landscape { page: landscape; }
 
-/* --- colour -------------------------------------------------------------- */
+  html { font: 11pt/1.45 var(--serif); color: var(--text); overflow-wrap: break-word; print-color-adjust: exact; }
+  body { orphans: 3; widows: 3; }
 
-/* Without this Chrome drops every background when printing. It is inherited,
-   so the root element covers the whole document. */
-html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  /* --- space between blocks --- */
 
-/* --- breaks -------------------------------------------------------------- */
+  :where(* + :is(p, ul, ol, dl, pre, blockquote, hr, div)) { margin-top: 3mm; }
+  :where(* + :is(table, figure, .note)), :where(:is(table, figure, .note) + *) { margin-top: 5mm; }
+  :where(* + section, * + h2) { margin-top: 9mm; }
+  :where(section > h2:first-child) { margin-top: 0; }
+  :where(* + h3) { margin-top: 6mm; }
+  :where(* + h4) { margin-top: 5mm; }
+  :where(:is(h2, h3, h4) + *) { margin-top: 2.5mm; }
+  :where(li, dd, td, th) > * + * { margin-top: 1mm; }
+  li + li, li > :is(ul, ol) { margin-top: 1mm; }
 
-h1, h2, h3, h4 { break-after: avoid; }
-/* Chrome does not always honour break-after on the heading alone; pinning the
-   element that follows is what actually keeps them together. */
-h1 + *, h2 + *, h3 + *, h4 + * { break-before: avoid; }
+  /* --- page breaks --- */
 
-.page-break { break-before: page; }
-.keep       { break-inside: avoid; }
+  /* Chrome does not always honor break-after alone, so the block after a heading avoids the break too. */
+  h1, h2, h3, h4, caption { break-after: avoid; }
+  :is(h1, h2, h3, h4) + * { break-before: avoid; }
+  /* A paragraph that leads into a list, a table, code or a figure stays with it. */
+  p:has(+ :is(ul, ol, dl, table, pre, figure)) { break-after: avoid; }
+  tr, li, figure, blockquote, pre, .note, .details, .keep { break-inside: avoid; }
+  /* The first two rows stay with the header, and the totals with the row above them: rows of the body, as Chrome
+     lets a page end between a body and its tfoot. */
+  thead { break-after: avoid; }
+  tbody > tr:nth-child(-n+2), tbody > tr:last-child, tr.total { break-before: avoid; }
+  .new-page { break-before: page; }
+  .new-page, .landscape { margin-top: 0; }
 
-/* --- type ---------------------------------------------------------------- */
+  /* --- title block --- */
 
-body {
-  margin: 0;
-  font: 10.5pt/1.55 Helvetica, Arial, sans-serif;
-  color: #1a1a1a;
-  orphans: 3;
-  widows: 3;
+  header { padding-bottom: 5mm; border-bottom: 1.5pt solid var(--accent); }
+  header + * { margin-top: 6mm; }
+  .kicker { font: 700 9pt var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .subtitle { font-size: 13pt; line-height: 1.35; color: var(--muted); }
+  header > * + :is(h1, .subtitle) { margin-top: 2mm; }
+  .details { display: grid; grid-template-columns: max-content 1fr; gap: 1mm 5mm; align-items: baseline; font-size: 10pt; }
+  header > * + .details { margin-top: 5mm; }
+  .details dt { font: 700 9.5pt var(--sans); color: var(--muted); }
+  .details dd { margin: 0; }
+
+  /* --- text --- */
+
+  h1, h2, h3, h4 { font-family: var(--sans); font-weight: 700; line-height: 1.25; }
+  h1 { font-size: 22pt; }
+  h2 { font-size: 15pt; }
+  h3 { font-size: 12.5pt; }
+  h4 { font-size: 11pt; }
+  a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 0.5pt; text-underline-offset: 0.15em; }
+  small { font-size: 0.85em; }
+  del { color: var(--muted); }
+  sub, sup { font-size: 0.7em; line-height: 0; }
+  sup > a { text-decoration: none; }
+  blockquote { padding-left: 4mm; border-left: 1.5pt solid var(--rule); }
+  hr { border: 0; border-top: 0.75pt solid var(--rule); margin-block: 6mm; }
+
+  ul, ol { padding-left: 6mm; }
+  dt { font-weight: 700; }
+  dd { margin-left: 6mm; }
+
+  /* --- callout --- */
+
+  .note { padding: 3mm 4mm; border-left: 2pt solid var(--accent); background: var(--tint); }
+
+  /* --- checklist: the box is a drawing, as no font here has one --- */
+
+  .checklist { list-style: none; padding-left: 0; }
+  .checklist > li { padding-left: 6.5mm; background: 0 0.32em / 3.6mm no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Crect x='1' y='1' width='14' height='14' rx='2' stroke='%23595959' stroke-width='1.3'/%3E%3C/svg%3E"); }
+  .checklist > li.done { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Crect x='1' y='1' width='14' height='14' rx='2' fill='%231d4f91' stroke='%231d4f91' stroke-width='1.3'/%3E%3Cpath d='M4 8.4l2.7 2.7L12 5.4' stroke='%23fff' stroke-width='1.9'/%3E%3C/svg%3E"); }
+
+  /* --- tables: rules above, under the header and at the bottom, none between columns --- */
+
+  table { width: 100%; border-collapse: collapse; font: 9.5pt/1.35 var(--sans); border-bottom: 1.2pt solid var(--accent); }
+  thead > tr:first-child > *, table:not(:has(thead)) > tbody > tr:first-child > * { border-top: 1.2pt solid var(--accent); }
+  thead > tr:last-child > * { border-bottom: 0.75pt solid var(--accent); vertical-align: bottom; }
+  tbody > tr + tr > * { border-top: 0.4pt solid var(--rule); }
+  tr:not(.total) + tr.total > *, tfoot > tr:first-child > * { border-top: 0.75pt solid var(--accent); }
+  tr.total + tr.total > * { border-top: 0; }
+  :is(tr.total, tfoot > tr):has(> th) > * { font-weight: 700; }
+  /* A table-footer-group, the default, would repeat at the foot of every page. */
+  tfoot { display: table-row-group; }
+  /* break-word and never anywhere: anywhere lets a column shrink to one character. */
+  th, td { padding: 1.3mm 2mm; text-align: left; vertical-align: top; overflow-wrap: break-word; }
+  th:first-child, td:first-child { padding-left: 0; }
+  th:last-child, td:last-child { padding-right: 0; }
+  :is(th, td).num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.num { white-space: nowrap; }
+  caption, figcaption { font: 9.5pt/1.35 var(--sans); color: var(--muted); }
+  caption { text-align: left; padding-bottom: 2mm; }
+
+  /* --- figures --- */
+
+  img, svg { max-width: 100%; height: auto; }
+  figure > :is(img, svg) { display: block; margin-inline: auto; max-height: 210mm; }
+  figcaption { margin-top: 2mm; text-align: center; }
+
+  /* --- code: long lines wrap, as paper does not scroll --- */
+
+  code { font-family: var(--mono); font-size: 0.88em; background: var(--code-bg); border-radius: 2pt; padding: 0.05em 0.25em; }
+  pre { font: 9pt/1.4 var(--mono); background: var(--code-bg); border: 0.5pt solid var(--rule); border-radius: 2pt; padding: 2.5mm 3mm; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+  pre code { all: unset; }
+
+  /* --- signature: who signs, the line, the name --- */
+
+  .signature { display: flex; align-items: baseline; gap: 3mm; break-inside: avoid; }
+  * + .signature { margin-top: 13mm; }
+  .signature::before { content: ""; order: 1; width: 55mm; border-bottom: 0.75pt solid var(--text); }
+  .signature > :nth-child(2) { order: 2; }
+
+  /* --- footnotes and the closing line --- */
+
+  .notes { margin-top: 8mm; padding-top: 2.5mm; font-size: 9pt; border-top: 0.75pt solid var(--rule); }
+  footer { margin-top: 9mm; padding-top: 2.5mm; font: 9pt var(--sans); color: var(--muted); border-top: 0.75pt solid var(--rule); }
 }
-
-h1 { font-size: 20pt; margin: 0 0 6mm; }
-h2 { font-size: 14pt; margin: 8mm 0 3mm; }
-h3 { font-size: 11.5pt; margin: 6mm 0 2mm; }
-h4 { font-size: 10.5pt; margin: 5mm 0 2mm; }
-
-p { margin: 0 0 3mm; }
-
-ul, ol { margin: 0 0 3mm; padding-left: 6mm; }
-li { margin-bottom: 1mm; }
-
-/* Never a colour alone: the document has to survive a monochrome printer. */
-a { color: #14508c; text-decoration: underline; }
-
-blockquote {
-  margin: 3mm 0;
-  padding: 0 0 0 4mm;
-  border-left: 2px solid #c8c8c8;
-  color: #444;
-}
-
-hr { border: 0; border-top: 1px solid #d0d0d0; margin: 6mm 0; }
-
-small, .small { font-size: 8.5pt; color: #555; }
-
-/* --- code ---------------------------------------------------------------- */
-
-code, pre { font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace; }
-code { font-size: 9pt; }
-
-/* A long log line or URL is clipped at the page edge otherwise, and the PDF
-   still looks finished. `anywhere` is right here — pre is not a table cell. */
-pre {
-  font-size: 8.5pt;
-  line-height: 1.4;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: #f5f5f5;
-  padding: 2.5mm 3mm;
-  margin: 0 0 3mm;
-  border-radius: 1mm;
-}
-
-/* --- tables -------------------------------------------------------------- */
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 0 0 4mm;
-  font-size: 9.5pt;
-}
-thead { display: table-header-group; }  /* repeat the header on every page */
-tfoot { display: table-footer-group; }
-tr { break-inside: avoid; }
-
-th, td {
-  border: 1px solid #cfcfcf;
-  padding: 1.5mm 2mm;
-  text-align: left;
-  vertical-align: top;
-  /* break-word, never `anywhere`: `anywhere` feeds into min-content width and
-     Chrome then shreds cells — 480 prints as "48 0". See print-css.md. */
-  overflow-wrap: break-word;
-}
-th { background: #f0f0f0; font-weight: 600; }
-.num { text-align: right; font-variant-numeric: tabular-nums; }
-
-/* Eight columns or more: drop a point and let the columns breathe. */
-.table-wide { font-size: 8.4pt; }
-.table-wide th, .table-wide td { padding: 1mm 1.5mm; }
-
-/* --- figures ------------------------------------------------------------- */
-
-img, svg { max-width: 100%; height: auto; }
-figure { margin: 0 0 4mm; break-inside: avoid; }
-figcaption { font-size: 8.5pt; color: #555; margin-top: 1.5mm; }
-
-/* --- footnotes ----------------------------------------------------------- */
-
-.footnotes { font-size: 8.5pt; color: #444; border-top: 1px solid #d0d0d0;
-             margin-top: 6mm; padding-top: 2mm; }
-.footnotes li { margin-bottom: 0.5mm; }
