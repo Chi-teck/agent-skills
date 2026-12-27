@@ -30,11 +30,12 @@ ship with the skill, so page size, margins, breaks and repeating table headers a
 
 ### [`ct-xlsx`](skills/ct-xlsx)
 
-Read, create and update Excel workbooks (`.xlsx`, `.xlsm`) and CSV with openpyxl. Sniffs semicolon
-delimiters, decodes legacy encodings on request (`--encoding cp1251`), and turns decimal commas into
-real numbers. ISO dates by default; `$`, `€`, `₽` and raw Excel formats per column.
+Read, create and update Excel workbooks (`.xlsx`, `.xlsm`) and read CSV with openpyxl. There is no
+bundled script: the agent writes a short one for each task. The skill tells it how to get real dates
+and numbers, keep leading zeros, and update the totals, filters, rules and charts when rows move. If
+openpyxl is missing, it stops with an error instead of looking for a workaround.
 
-*Requires Python 3.11+ with openpyxl 3.1.*
+*Requires Python 3 with openpyxl 3.1.*
 
 ## License
 
